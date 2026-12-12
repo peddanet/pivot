@@ -42,7 +42,7 @@ pub struct Layout {
     /// Panel rect in output (root surface) logical coordinates, pixel-snapped.
     pub panel: Rect,
     /// Cells in panel-local coordinates of the current view: rows above the view have negative
-    /// y, rows below it lie past the panel's bottom edge. Use `in_view` before drawing one.
+    /// y, rows below it lie past the panel's lower edge. Use `in_view` before drawing one.
     pub cells: Vec<Cell>,
     pub rows: Vec<std::ops::Range<usize>>,
     /// First row shown in the panel.
@@ -357,8 +357,8 @@ mod scroll_tests {
         let l = many(300, first);
         assert!(l.in_view(last));
         let (track, thumb) = l.scrollbar.unwrap();
-        assert!((thumb.y + thumb.h - (track.y + track.h)).abs() <= 1.0, "thumb at the bottom");
-        // Wrapping back to the first window scrolls to the top again.
+        assert!((thumb.y + thumb.h - (track.y + track.h)).abs() <= 1.0, "thumb at the end of the track");
+        // Wrapping back to the first window scrolls to the first row again.
         assert_eq!(l.first_row_showing(0), 0);
     }
 
@@ -372,12 +372,12 @@ mod scroll_tests {
     fn scrollbar_position_maps_to_rows() {
         let l = many(300, 0);
         let (track, _) = l.scrollbar.unwrap();
-        let (x, top, bottom) = (l.panel.x + track.x + 1.0, l.panel.y + track.y, l.panel.y + track.y + track.h);
-        assert!(l.on_scrollbar(x, top + 5.0));
-        assert!(!l.on_scrollbar(l.panel.x + 20.0, top + 5.0));
-        assert_eq!(l.first_row_at(top - 50.0), 0);
-        assert_eq!(l.first_row_at(bottom + 50.0), l.max_first_row());
-        let mid = l.first_row_at((top + bottom) / 2.0);
+        let (x, upper, lower) = (l.panel.x + track.x + 1.0, l.panel.y + track.y, l.panel.y + track.y + track.h);
+        assert!(l.on_scrollbar(x, upper + 5.0));
+        assert!(!l.on_scrollbar(l.panel.x + 20.0, upper + 5.0));
+        assert_eq!(l.first_row_at(upper - 50.0), 0);
+        assert_eq!(l.first_row_at(lower + 50.0), l.max_first_row());
+        let mid = l.first_row_at((upper + lower) / 2.0);
         assert!(mid > 0 && mid < l.max_first_row());
     }
 
