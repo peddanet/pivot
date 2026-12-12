@@ -18,6 +18,10 @@ use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContent
 use wayland_client::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_compositor::WlCompositor,
+    wl_data_device::{self, WlDataDevice},
+    wl_data_device_manager::WlDataDeviceManager,
+    wl_data_offer::WlDataOffer,
+    wl_data_source::{self, WlDataSource},
     wl_keyboard::{self, WlKeyboard},
     wl_pointer::{self, WlPointer},
     wl_touch::{self, WlTouch},
@@ -91,6 +95,7 @@ mod key {
     pub const TAB: u32 = 15;
     pub const Q: u32 = 16;
     pub const W: u32 = 17;
+    pub const C: u32 = 46;
     pub const ENTER: u32 = 28;
     pub const LEFTCTRL: u32 = 29;
     pub const H: u32 = 35;
@@ -248,6 +253,10 @@ impl Overlay {
         self.mods & (MOD_ALT | MOD_CTRL | MOD_SUPER) != 0 || key::HOLD_KEYS.iter().any(|k| self.pressed.contains(k))
     }
 
+    fn ctrl(&self) -> bool {
+        self.mods & MOD_CTRL != 0 || self.pressed.contains(&key::LEFTCTRL) || self.pressed.contains(&key::RIGHTCTRL)
+    }
+
     fn shift(&self) -> bool {
         self.mods & MOD_SHIFT != 0 || self.pressed.contains(&key::LEFTSHIFT) || self.pressed.contains(&key::RIGHTSHIFT)
     }
@@ -335,6 +344,14 @@ pub struct App {
     /// The MRU order was taken over from the file of the previous daemon; from then on every
     /// change is written back, so a restart (e.g. an update) keeps the order.
     mru_restored: bool,
+    /// Full paths of media files named by window titles, found in /proc (per opening of the grid).
+    media_paths: HashMap<String, Option<std::path::PathBuf>>,
+    data_device_mgr: Option<WlDataDeviceManager>,
+    data_device: Option<WlDataDevice>,
+    /// The clipboard content pivot offers until another client takes the selection.
+    clip: Option<(WlDataSource, String)>,
+    /// Serial of the last key event, needed to set the selection.
+    key_serial: u32,
 
     cfg: Config,
     palette: Palette,
@@ -381,6 +398,7 @@ impl App {
         let toplevel_list: ExtForeignToplevelListV1 = need(globals, qh, 1..=1, "window list")?;
         let backend = Backend::detect(globals, qh)?;
         let seat: Option<WlSeat> = globals.bind(qh, 1..=8, ()).ok();
+        let data_device_mgr: Option<WlDataDeviceManager> = globals.bind(qh, 1..=3, ()).ok();
         let fractional_mgr = globals.bind(qh, 1..=1, ()).ok();
         let dmabuf = globals.bind(qh, 3..=4, ()).ok();
         let cursor_shape_mgr = globals.bind(qh, 1..=1, ()).ok();
@@ -420,6 +438,11 @@ impl App {
             toplevels: HashMap::new(),
             mru: Vec::new(),
             mru_restored: false,
+            media_paths: HashMap::new(),
+            data_device_mgr,
+            data_device: None,
+            clip: None,
+            key_serial: 0,
             cfg,
             palette,
             renderer,
@@ -565,6 +588,7 @@ impl App {
             return;
         }
         self.cfg = Config::load();
+        self.media_paths.clear();
         self.palette = Palette::resolve(&self.cfg);
         self.renderer.icons.set_theme(self.cfg.icon_theme.clone());
         self.renderer.icons.refresh_desktop_index();
@@ -795,6 +819,39 @@ impl App {
         }
     }
 
+    /// Full path of the media file the title names, looked up once per opening of the grid.
+    fn media_path(&mut self, title: &str) -> Option<std::path::PathBuf> {
+        if let Some(p) = self.media_paths.get(title) {
+            return p.clone();
+        }
+        let found = crate::caption::media_name(title).and_then(|n| crate::procfind::find(&n));
+        log::debug!("media path for {title:?}: {found:?}");
+        self.media_paths.insert(title.to_string(), found.clone());
+        found
+    }
+
+    /// Ctrl+C on the grid: put the caption of the selected window on the clipboard.
+    fn copy_caption(&mut self) {
+        let Some(ov) = self.overlay.as_ref() else { return };
+        let Some(t) = ov.entries.get(ov.selected).and_then(|e| self.toplevels.get(&e.key)) else { return };
+        let (title, app_id) = (t.title.clone(), t.app_id.clone());
+        let file = self.media_path(&title);
+        let text = crate::caption::plain(&crate::caption::rows(&title, &app_id, file.as_deref()));
+        let (Some(mgr), Some(dev)) = (self.data_device_mgr.as_ref(), self.data_device.as_ref()) else {
+            log::warn!("compositor offers no clipboard (wl_data_device)");
+            return;
+        };
+        let src = mgr.create_data_source(&self.qh, ());
+        for mime in ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"] {
+            src.offer(mime.into());
+        }
+        dev.set_selection(Some(&src), self.key_serial);
+        if let Some((old, _)) = self.clip.replace((src, text)) {
+            old.destroy();
+        }
+        log::info!("caption copied to the clipboard");
+    }
+
     fn remove_entry(&mut self, key: &Key) {
         let Some(ov) = self.overlay.as_mut() else { return };
         let Some(i) = ov.entries.iter().position(|e| &e.key == key) else { return };
@@ -919,16 +976,23 @@ impl App {
     }
 
     fn render_panel(&mut self, ov: &mut Overlay) {
+        let selected_title = ov.entries.get(ov.selected).and_then(|e| self.toplevels.get(&e.key)).map(|t| t.title.clone());
+        let file = match (self.cfg.caption, selected_title) {
+            (true, Some(title)) => self.media_path(&title),
+            _ => None,
+        };
         let Some(l) = ov.layout.as_ref() else { return };
         let items: Vec<Item> = ov
             .entries
             .iter()
-            .map(|e| {
+            .enumerate()
+            .map(|(i, e)| {
                 let t = self.toplevels.get(&e.key);
                 Item {
                     title: t.map(|t| t.title.as_str()).unwrap_or(""),
                     app_id: t.map(|t| t.app_id.as_str()).unwrap_or(""),
                     has_preview: e.cap.as_ref().is_some_and(|c| c.has_frame && !c.stopped),
+                    file: if i == ov.selected { file.as_deref() } else { None },
                 }
             })
             .collect();
@@ -1270,6 +1334,7 @@ impl App {
                 ov.moves += 1;
                 ov.select(n);
             }
+            key::C if ov.ctrl() => self.copy_caption(),
             key::W | key::Q | key::DELETE | key::BACKSPACE => self.close_selected(None),
             _ => {}
         }
@@ -1506,6 +1571,9 @@ impl Dispatch<WlSeat, ()> for App {
             if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
                 state.keyboard = Some(seat.get_keyboard(qh, ()));
             }
+            if state.data_device.is_none() {
+                state.data_device = state.data_device_mgr.as_ref().map(|m| m.get_data_device(seat, qh, ()));
+            }
             if caps.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
                 state.touch = Some(seat.get_touch(qh, ()));
             }
@@ -1549,7 +1617,8 @@ impl Dispatch<WlKeyboard, ()> for App {
                 }
                 state.maybe_commit_on_release();
             }
-            wl_keyboard::Event::Key { key: k, state: WEnum::Value(ks), .. } => {
+            wl_keyboard::Event::Key { serial, key: k, state: WEnum::Value(ks), .. } => {
+                state.key_serial = serial;
                 let Some(ov) = state.overlay.as_mut() else { return };
                 match ks {
                     wl_keyboard::KeyState::Pressed => {
@@ -1753,6 +1822,46 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for App {
 }
 
 delegate_noop!(App: ignore ZcosmicToplevelManagerV1);
+delegate_noop!(App: WlDataDeviceManager);
+delegate_noop!(App: ignore WlDataOffer);
+
+impl Dispatch<WlDataDevice, ()> for App {
+    fn event(_: &mut Self, _: &WlDataDevice, event: wl_data_device::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        // pivot only offers the clipboard; offers from other clients are dropped right away.
+        match event {
+            wl_data_device::Event::Selection { id: Some(offer) } | wl_data_device::Event::Enter { id: Some(offer), .. } => {
+                offer.destroy();
+            }
+            _ => {}
+        }
+    }
+
+    event_created_child!(App, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<WlDataSource, ()> for App {
+    fn event(state: &mut Self, src: &WlDataSource, event: wl_data_source::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_data_source::Event::Send { fd, .. } => {
+                if let Some((_, text)) = state.clip.as_ref().filter(|(s, _)| s == src) {
+                    let mut f = std::fs::File::from(fd);
+                    if let Err(e) = std::io::Write::write_all(&mut f, text.as_bytes()) {
+                        log::warn!("clipboard: cannot send the text: {e}");
+                    }
+                }
+            }
+            wl_data_source::Event::Cancelled => {
+                if state.clip.as_ref().is_some_and(|(s, _)| s == src) {
+                    state.clip = None;
+                }
+                src.destroy();
+            }
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<ZcosmicToplevelInfoV1, ()> for App {
     fn event(_: &mut Self, _: &ZcosmicToplevelInfoV1, _: zcosmic_toplevel_info_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}

@@ -15,6 +15,7 @@ Alt+Shift+Tab      previous             Esc              cancel
 Arrows / hjkl      move in the grid     Enter / click    switch
 W/Q/Del/Backspace  close selected window (also middle-click or the × button)
 Scroll wheel       move selection       Click outside    cancel
+Ctrl+C             copy the selected window's caption lines to the clipboard
 ```
 
 A quick Alt+Tab tap (released before `show_delay_ms`) flips to the previous window without
@@ -31,7 +32,9 @@ on its own closes the grid. Releasing Alt after Tab moved the selection always s
 
 Set `caption = true` for two lines under the grid that show the selected window in full:
 `Path:` and `Name:` when its title carries a path (editors, terminals, file managers), else
-`App:` and `Title:`.
+`App:` and `Title:`. For a title that names an image or video (`clip.mp4 - mpv`) pivot looks the
+file up among the open files and command-line arguments of your processes in `/proc` and shows
+its folder. Ctrl+C on the grid copies both lines.
 
 The MRU order is kept in `$XDG_RUNTIME_DIR/pivot-<display>.mru`, so a restarted daemon (after an
 update, say) continues with the order of the session instead of the order windows were opened in.

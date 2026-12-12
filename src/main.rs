@@ -9,6 +9,7 @@ mod icons;
 mod ipc;
 mod layout;
 mod niri;
+mod procfind;
 mod render;
 mod shortcuts;
 

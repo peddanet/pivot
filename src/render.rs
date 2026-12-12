@@ -17,6 +17,8 @@ pub struct Item<'a> {
     pub title: &'a str,
     pub app_id: &'a str,
     pub has_preview: bool,
+    /// Full path of the image or video the title names, when pivot found it.
+    pub file: Option<&'a std::path::Path>,
 }
 
 pub struct Renderer {
@@ -168,23 +170,27 @@ impl Renderer {
     }
 
     /// The caption under the grid: labels right-aligned in one column so their colons line up,
-    /// the values left-aligned in the next ("Path: ~/x" over "Name: y").
+    /// values left-aligned in the next; the block as a whole is centred under the grid.
     fn draw_caption(&mut self, pm: &mut Pixmap, cfg: &Config, pal: &Palette, c: Rect, item: &Item, scale: f32) {
-        let rows = crate::caption::rows(item.title, item.app_id);
+        let rows = crate::caption::rows(item.title, item.app_id, item.file);
         let font_px = cfg.font_size * scale;
         let line_h = crate::layout::caption_line_height(cfg) * scale;
         let labels: Vec<Option<Pixmap>> =
             rows.iter().map(|(l, _)| self.text(&format!("{l}:"), font_px, c.w * scale, pal.text.with_alpha(0.6))).collect();
         let label_w = labels.iter().flatten().map(|p| p.width()).max().unwrap_or(0) as f32;
         let gap = (8.0 * scale).round();
-        let (x0, y0) = (c.x * scale, c.y * scale);
-        for (i, ((_, value), label)) in rows.iter().zip(labels).enumerate() {
+        let max_w = c.w * scale - label_w - gap;
+        let values: Vec<Option<Pixmap>> = rows.iter().map(|(_, v)| self.text(v, font_px, max_w, pal.text)).collect();
+        let value_w = values.iter().flatten().map(|p| p.width()).max().unwrap_or(0) as f32;
+        let block_w = (label_w + gap + value_w).min(c.w * scale);
+        let x0 = (c.x * scale + (c.w * scale - block_w) / 2.0).round();
+        let y0 = c.y * scale;
+        for (i, (label, value)) in labels.into_iter().zip(values).enumerate() {
             let y = y0 + i as f32 * line_h;
             if let Some(l) = label {
                 blit_text(pm, &l, x0 + label_w - l.width() as f32, y, cfg, scale);
             }
-            let max_w = c.w * scale - label_w - gap;
-            if let Some(v) = self.text(value, font_px, max_w, pal.text) {
+            if let Some(v) = value {
                 blit_text(pm, &v, x0 + label_w + gap, y, cfg, scale);
             }
         }

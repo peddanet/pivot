@@ -23,7 +23,8 @@ keep_open = "never"
 
 # Two lines under the grid for the selected window, with its full text: "Path:" and "Name:"
 # when its title carries a path (editors, terminals, file managers), else "App:" and "Title:".
-# pivot sees only a window's title and app id, so the path comes from the title.
+# pivot sees only a window's title and app id, so the path comes from the title; for an image
+# or video it is looked up in /proc. Ctrl+C on the grid copies both lines.
 caption = false
 
 # Holding Tab or an arrow key: after the keyboard's repeat delay the selection moves at
