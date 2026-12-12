@@ -113,6 +113,9 @@ mod key {
     pub const LEFTMETA: u32 = 125;
     pub const RIGHTMETA: u32 = 126;
     pub const HOLD_KEYS: [u32; 6] = [LEFTALT, RIGHTALT, LEFTCTRL, RIGHTCTRL, LEFTMETA, RIGHTMETA];
+    /// Keys that move the selection and repeat while held.
+    pub const REPEATING: [u32; 9] = [TAB, LEFT, RIGHT, UP, DOWN, H, J, K, L];
+    pub const MODIFIERS: [u32; 8] = [LEFTALT, RIGHTALT, LEFTCTRL, RIGHTCTRL, LEFTMETA, RIGHTMETA, LEFTSHIFT, RIGHTSHIFT];
 }
 const MOD_SHIFT: u32 = 1 << 0;
 const MOD_CTRL: u32 = 1 << 2;
@@ -196,6 +199,8 @@ struct Overlay {
     has_focus: bool,
     pressed: HashSet<u32>,
     mods: u32,
+    /// Held key that repeats, and when it fires next.
+    repeat: Option<(u32, Instant)>,
     needs_layout: bool,
     needs_render: bool,
     scroll_acc: f64,
@@ -269,6 +274,8 @@ pub struct App {
     cursor_shape_mgr: Option<WpCursorShapeManagerV1>,
     seat: Option<WlSeat>,
     keyboard: Option<WlKeyboard>,
+    /// Key repeat from `wl_keyboard.repeat_info`: (keys per second, delay in ms). Rate 0 = off.
+    key_repeat: (i32, i32),
     pointer: Option<WlPointer>,
     cursor_device: Option<WpCursorShapeDeviceV1>,
     pointer_pos: Option<(f32, f32)>,
@@ -350,6 +357,7 @@ impl App {
             cursor_shape_mgr,
             seat,
             keyboard: None,
+            key_repeat: (25, 600),
             pointer: None,
             cursor_device: None,
             pointer_pos: None,
@@ -480,6 +488,9 @@ impl App {
         if let Some(t) = self.next_fade_step(ov) {
             consider(t);
         }
+        if let Some((_, t)) = ov.repeat {
+            consider(t);
+        }
         for e in &ov.entries {
             if let Some(t) = e.cap.as_ref().filter(|c| c.frame.is_none() && !c.stopped).and_then(|c| c.next_at) {
                 consider(t);
@@ -587,6 +598,7 @@ impl App {
             has_focus: false,
             pressed: HashSet::new(),
             mods: 0,
+            repeat: None,
             needs_layout: true,
             needs_render: true,
             scroll_acc: 0.0,
@@ -703,6 +715,7 @@ impl App {
 
     /// Runs after every batch of events: show/layout/render/capture scheduling.
     fn update(&mut self) {
+        self.fire_key_repeat();
         let Some(mut ov) = self.overlay.take() else { return };
         let now = Instant::now();
 
@@ -1055,6 +1068,41 @@ impl App {
     // Input
     // ------------------------------------------------------------------------------------------
 
+    /// Wayland leaves key repeat to the client: a held Tab or arrow key steps again after the
+    /// seat's repeat delay, then at its repeat rate. Shift is read on every step, so pressing it
+    /// while Tab repeats reverses the direction.
+    fn fire_key_repeat(&mut self) {
+        let (rate, _) = self.key_repeat;
+        let Some(ov) = self.overlay.as_mut() else { return };
+        let Some((k, at)) = ov.repeat else { return };
+        let now = Instant::now();
+        if now < at {
+            return;
+        }
+        if rate <= 0 || !ov.has_focus {
+            ov.repeat = None;
+            return;
+        }
+        let interval = Duration::from_secs_f64(1.0 / rate as f64);
+        // After a stall (e.g. a slow layout) continue from now instead of firing a burst.
+        let next = if at + interval > now { at + interval } else { now + interval };
+        ov.repeat = Some((k, next));
+        self.key_pressed(k);
+    }
+
+    fn start_key_repeat(&mut self, k: u32) {
+        let (rate, delay) = self.key_repeat;
+        let Some(ov) = self.overlay.as_mut() else { return };
+        if key::REPEATING.contains(&k) {
+            if rate > 0 {
+                ov.repeat = Some((k, Instant::now() + Duration::from_millis(delay.max(0) as u64)));
+            }
+        } else if !key::MODIFIERS.contains(&k) {
+            // Any other key ends the repeat; modifiers do not (Shift reverses a repeating Tab).
+            ov.repeat = None;
+        }
+    }
+
     fn maybe_commit_on_release(&mut self) {
         let commit = self.overlay.as_ref().is_some_and(|ov| !ov.sticky && ov.has_focus && !ov.holding());
         if commit {
@@ -1301,13 +1349,23 @@ impl Dispatch<WlKeyboard, ()> for App {
                 if let Some(ov) = state.overlay.as_mut().filter(|ov| ov.root == surface) {
                     ov.has_focus = true;
                     ov.pressed = buffers::ne_u32s(&keys).collect();
+                    // Alt+Tab opened us while Tab is still held: its press went to the compositor
+                    // shortcut, but holding it should still run through the windows.
+                    if ov.pressed.contains(&key::TAB) {
+                        state.start_key_repeat(key::TAB);
+                    }
                 }
             }
             wl_keyboard::Event::Leave { .. } => {
                 if let Some(ov) = state.overlay.as_mut() {
                     ov.has_focus = false;
                     ov.pressed.clear();
+                    ov.repeat = None;
                 }
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                log::debug!("key repeat: {rate}/s after {delay} ms");
+                state.key_repeat = (rate, delay);
             }
             wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
                 if let Some(ov) = state.overlay.as_mut() {
@@ -1320,10 +1378,14 @@ impl Dispatch<WlKeyboard, ()> for App {
                 match ks {
                     wl_keyboard::KeyState::Pressed => {
                         ov.pressed.insert(k);
+                        state.start_key_repeat(k);
                         state.key_pressed(k);
                     }
                     wl_keyboard::KeyState::Released => {
                         ov.pressed.remove(&k);
+                        if ov.repeat.is_some_and(|(r, _)| r == k) {
+                            ov.repeat = None;
+                        }
                         state.maybe_commit_on_release();
                     }
                     _ => {}
