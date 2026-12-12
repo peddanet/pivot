@@ -29,6 +29,10 @@ Set `keep_open = "always"` to keep the grid open after a single Alt+Tab: pick a 
 mouse or by touch, or press Alt+Tab again to move and switch on release. Alt pressed and released
 on its own closes the grid. Releasing Alt after Tab moved the selection always switches.
 
+Set `caption = true` for two lines under the grid that show the selected window in full:
+`Path:` and `Name:` when its title carries a path (editors, terminals, file managers), else
+`App:` and `Title:`.
+
 ## How it stays fast
 
 | State  | Cost |

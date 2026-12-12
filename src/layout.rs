@@ -53,6 +53,9 @@ pub struct Layout {
     pub scrollbar: Option<(Rect, Rect)>,
     /// Vertical distance from one row to the next.
     pub pitch: f32,
+    /// Area under the grid for the selected window's path and name (`caption = true`),
+    /// panel-local.
+    pub caption: Option<Rect>,
 }
 
 pub const PANEL_PAD: f32 = 16.0;
@@ -74,6 +77,9 @@ pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32], first_row:
     let max_h = (out_h * cfg.max_height_fraction).max(150.0);
     let full_inner = max_w - 2.0 * PANEL_PAD;
     let rows_h = |n: usize, cell_h: f32| n as f32 * cell_h + n.saturating_sub(1) as f32 * GAP;
+    // Two caption lines under the grid take their height from the grid's share.
+    let caption_h = if cfg.caption { (2.0 * caption_line_height(cfg) + 2.0 * GAP).round() } else { 0.0 };
+    let max_h = (max_h - caption_h).max(cfg.min_thumbnail_height + 2.0 * PANEL_PAD);
 
     let mut th = cfg.thumbnail_height;
     let mut inner_max = full_inner;
@@ -110,9 +116,12 @@ pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32], first_row:
     let bar_w = if scrolls { SCROLLBAR_W + SCROLLBAR_GAP } else { 0.0 };
 
     let row_w = |r: &std::ops::Range<usize>| widths[r.clone()].iter().sum::<f32>() + GAP * (r.len().saturating_sub(1)) as f32;
-    let inner_w = rows.iter().map(row_w).fold(0.0f32, f32::max).max(160.0);
+    // With a caption a narrow grid (few windows) still leaves room to read a path.
+    let min_inner = if cfg.caption { CAPTION_MIN_W.min(full_inner) } else { 160.0 };
+    let inner_w = rows.iter().map(row_w).fold(0.0f32, f32::max).max(min_inner);
     let panel_w = (inner_w + bar_w + 2.0 * PANEL_PAD).round();
-    let panel_h = (rows_h(page_rows, cell_h) + 2.0 * PANEL_PAD).round();
+    let grid_h = rows_h(page_rows, cell_h);
+    let panel_h = (grid_h + caption_h + 2.0 * PANEL_PAD).round();
     let panel = Rect {
         x: ((out_w - panel_w) / 2.0).round().max(0.0),
         y: ((out_h - panel_h) / 2.0).round().max(0.0),
@@ -141,7 +150,7 @@ pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32], first_row:
             x: panel_w - PANEL_PAD - SCROLLBAR_W,
             y: PANEL_PAD,
             w: SCROLLBAR_W,
-            h: panel_h - 2.0 * PANEL_PAD,
+            h: grid_h,
         };
         let n = rows.len() as f32;
         let thumb_h = (track.h * page_rows as f32 / n).max(SCROLLBAR_W * 3.0).min(track.h);
@@ -150,7 +159,21 @@ pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32], first_row:
         let thumb_y = track.y + travel * first_row as f32 / max_first;
         (track, Rect { y: thumb_y.round(), h: thumb_h.round(), ..track })
     });
-    Layout { panel, cells, rows, first_row, page_rows, scrollbar, pitch }
+    let caption = cfg.caption.then_some(Rect {
+        x: PANEL_PAD,
+        y: PANEL_PAD + grid_h + 2.0 * GAP,
+        w: inner_w + bar_w,
+        h: caption_h - 2.0 * GAP,
+    });
+    Layout { panel, cells, rows, first_row, page_rows, scrollbar, pitch, caption }
+}
+
+/// Least inner width of the panel while the caption is shown.
+pub const CAPTION_MIN_W: f32 = 560.0;
+
+/// Height of one caption line in logical px.
+pub fn caption_line_height(cfg: &Config) -> f32 {
+    (cfg.font_size * 1.3).ceil() + 2.0
 }
 
 fn cell_widths(aspects: &[f32], th: f32, inner_max: f32) -> Vec<f32> {
@@ -379,6 +402,21 @@ mod scroll_tests {
         assert_eq!(l.first_row_at(lower + 50.0), l.max_first_row());
         let mid = l.first_row_at((upper + lower) / 2.0);
         assert!(mid > 0 && mid < l.max_first_row());
+    }
+
+    #[test]
+    fn caption_sits_under_the_grid() {
+        let cfg = Config { caption: true, ..Config::default() };
+        for n in [2usize, 12, 300] {
+            let l = compute(&cfg, 1920.0, 1080.0, &vec![1.78; n], 0);
+            let c = l.caption.expect("caption area");
+            assert!(l.panel.h <= 1080.0 * cfg.max_height_fraction + 1.0, "n={n} h={}", l.panel.h);
+            assert!(l.panel.w >= CAPTION_MIN_W, "n={n}: room for a path");
+            let grid_end = (0..n).filter(|&i| l.in_view(i)).map(|i| l.cells[i].rect.y + l.cells[i].rect.h).fold(0.0, f32::max);
+            assert!(c.y >= grid_end && c.y + c.h <= l.panel.h + 0.5, "n={n}");
+            assert!(c.h >= 2.0 * caption_line_height(&cfg) - 0.5);
+        }
+        assert!(compute(&Config::default(), 1920.0, 1080.0, &[1.78; 2], 0).caption.is_none());
     }
 
     #[test]

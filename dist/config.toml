@@ -21,6 +21,11 @@ show_when_ready = false
 # released, Alt pressed and released alone (or Esc) closes it.
 keep_open = "never"
 
+# Two lines under the grid for the selected window, with its full text: "Path:" and "Name:"
+# when its title carries a path (editors, terminals, file managers), else "App:" and "Title:".
+# pivot sees only a window's title and app id, so the path comes from the title.
+caption = false
+
 # Holding Tab or an arrow key: after the keyboard's repeat delay the selection moves at
 # repeat_rate steps/s, and after repeat_accel_after_ms it speeds up over repeat_ramp_ms to
 # repeat_max_rate. repeat_rate = 0 uses the keyboard's own repeat rate, without speed-up.

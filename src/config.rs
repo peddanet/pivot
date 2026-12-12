@@ -72,6 +72,9 @@ pub struct Config {
     /// Keep the grid open after an Alt+Tab whose selection was not moved. An open grid
     /// switches on a click, a touch, Enter or Alt+Tab (released); Alt alone or Esc closes it.
     pub keep_open: KeepOpen,
+    /// Two lines under the grid for the selected window: its path and name when the title
+    /// carries a path, else its app and the full title.
+    pub caption: bool,
     /// Held Tab/arrow: steps per second at first (0 = keyboard repeat rate, no acceleration),
     pub repeat_rate: f32,
     /// ... the rate it speeds up to,
@@ -139,6 +142,7 @@ impl Default for Config {
             show_delay_ms: 70,
             show_when_ready: false,
             keep_open: KeepOpen::Never,
+            caption: false,
             repeat_rate: 8.0,
             repeat_max_rate: 30.0,
             repeat_accel_after_ms: 1000,

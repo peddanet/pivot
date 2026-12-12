@@ -153,6 +153,9 @@ impl Renderer {
             fill_rrect(&mut pm, track, track.w / 2.0, pal.text.with_alpha(0.12), t);
             fill_rrect(&mut pm, thumb, thumb.w / 2.0, pal.text.with_alpha(0.55), t);
         }
+        if let (Some(c), Some(item)) = (layout.caption, items.get(selected)) {
+            self.draw_caption(&mut pm, cfg, pal, c, item, scale);
+        }
         let b = bleed(cfg);
         if b > 0.0 {
             // Feathered scrim: grows the surface by `b` on every side and fades to nothing there.
@@ -162,6 +165,29 @@ impl Renderer {
             return Some(out);
         }
         Some(pm)
+    }
+
+    /// The caption under the grid: labels right-aligned in one column so their colons line up,
+    /// the values left-aligned in the next ("Path: ~/x" over "Name: y").
+    fn draw_caption(&mut self, pm: &mut Pixmap, cfg: &Config, pal: &Palette, c: Rect, item: &Item, scale: f32) {
+        let rows = crate::caption::rows(item.title, item.app_id);
+        let font_px = cfg.font_size * scale;
+        let line_h = crate::layout::caption_line_height(cfg) * scale;
+        let labels: Vec<Option<Pixmap>> =
+            rows.iter().map(|(l, _)| self.text(&format!("{l}:"), font_px, c.w * scale, pal.text.with_alpha(0.6))).collect();
+        let label_w = labels.iter().flatten().map(|p| p.width()).max().unwrap_or(0) as f32;
+        let gap = (8.0 * scale).round();
+        let (x0, y0) = (c.x * scale, c.y * scale);
+        for (i, ((_, value), label)) in rows.iter().zip(labels).enumerate() {
+            let y = y0 + i as f32 * line_h;
+            if let Some(l) = label {
+                blit_text(pm, &l, x0 + label_w - l.width() as f32, y, cfg, scale);
+            }
+            let max_w = c.w * scale - label_w - gap;
+            if let Some(v) = self.text(value, font_px, max_w, pal.text) {
+                blit_text(pm, &v, x0 + label_w + gap, y, cfg, scale);
+            }
+        }
     }
 
     /// Soft black rounded-rect shadow of a `w`×`h` rect, padded by `spread` px (cached per size).
@@ -349,6 +375,18 @@ fn darken_rrect(pm: &mut Pixmap, r: Rect, rad: f32, spread: f32, opacity: f32, d
 }
 
 /// Blurred black copy of a text raster's alpha, padded by `r` px on each side.
+/// Draw rasterized text at (x, y) physical px, with the dark halo of `text_shadow` if set.
+fn blit_text(pm: &mut Pixmap, text: &Pixmap, x: f32, y: f32, cfg: &Config, scale: f32) {
+    if cfg.text_shadow > 0.0 {
+        let r = (2.5 * scale).ceil() as u32;
+        if let Some(h) = halo(text, r, cfg.text_shadow) {
+            let (hx, hy) = (x.round() as i32 - r as i32, y.round() as i32 - r as i32 + scale.round() as i32);
+            pm.draw_pixmap(hx, hy, h.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+    }
+    pm.draw_pixmap(x.round() as i32, y.round() as i32, text.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+}
+
 fn halo(text: &Pixmap, r: u32, opacity: f32) -> Option<Pixmap> {
     let (w, h) = (text.width() + 2 * r, text.height() + 2 * r);
     let mut a = vec![0f32; (w * h) as usize];

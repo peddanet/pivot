@@ -2,6 +2,7 @@
 
 mod app;
 mod buffers;
+mod caption;
 mod capture;
 mod config;
 mod icons;
