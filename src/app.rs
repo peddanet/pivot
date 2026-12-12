@@ -20,6 +20,7 @@ use wayland_client::protocol::{
     wl_compositor::WlCompositor,
     wl_keyboard::{self, WlKeyboard},
     wl_pointer::{self, WlPointer},
+    wl_touch::{self, WlTouch},
     wl_region::WlRegion,
     wl_registry::{self, WlRegistry},
     wl_seat::{self, WlSeat},
@@ -71,7 +72,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::buffers::{self, BusyFlag, GbmAllocator, Mmap};
 use crate::capture::{Capture, Constraints, Slot};
-use crate::config::{Config, KeepOpen, Palette};
+use crate::config::{self, Config, KeepOpen, Palette};
 use crate::ipc::Command;
 use crate::layout::{self, Layout, Rect};
 use crate::niri::Niri;
@@ -115,7 +116,8 @@ mod key {
     pub const HOLD_KEYS: [u32; 6] = [LEFTALT, RIGHTALT, LEFTCTRL, RIGHTCTRL, LEFTMETA, RIGHTMETA];
     /// Keys that move the selection and repeat while held.
     pub const REPEATING: [u32; 9] = [TAB, LEFT, RIGHT, UP, DOWN, H, J, K, L];
-    /// Tapped alone while the grid stays open, these switch to the selection.
+    /// Pressed while the grid stays open, these start a new hold: Tab then switches on release,
+    /// a press and release alone closes the grid.
     pub const CONFIRM_TAP: [u32; 4] = [LEFTALT, RIGHTALT, LEFTMETA, RIGHTMETA];
     pub const MODIFIERS: [u32; 8] = [LEFTALT, RIGHTALT, LEFTCTRL, RIGHTCTRL, LEFTMETA, RIGHTMETA, LEFTSHIFT, RIGHTSHIFT];
 }
@@ -170,6 +172,21 @@ struct Entry {
     in_view: bool,
 }
 
+/// A finger on the switcher. A short touch is a tap (like a click); moving it vertically
+/// scrolls the rows, on the scrollbar it moves the bar.
+#[derive(Clone, Copy)]
+struct TouchState {
+    id: i32,
+    x: f32,
+    y: f32,
+    first_row: usize,
+    on_bar: bool,
+    dragging: bool,
+}
+
+/// Finger travel (logical px) before a touch counts as a drag instead of a tap.
+const TOUCH_SLOP: f32 = 12.0;
+
 struct Overlay {
     root: WlSurface,
     layer: ZwlrLayerSurfaceV1,
@@ -201,10 +218,19 @@ struct Overlay {
     has_focus: bool,
     pressed: HashSet<u32>,
     mods: u32,
-    /// Held key that repeats, and when it fires next.
-    repeat: Option<(u32, Instant)>,
-    /// While sticky: Alt (or Super) went down and nothing else happened since.
-    confirm_tap: bool,
+    /// Held key that repeats, when it fires next, and when it went down (for acceleration).
+    repeat: Option<(u32, Instant, Instant)>,
+    /// Selection moves by keys (Tab, arrows, wheel, Alt+Tab) in the current Alt hold. Releasing
+    /// Alt after a move switches; releasing it without one may keep the grid open.
+    moves: u32,
+    /// While the grid stays open: Alt (or Super) is down again.
+    alt_down: bool,
+    /// The selection changed: scroll the grid so it is visible.
+    follow: bool,
+    /// Finger on the grid: id, where it went down, first row then, and whether it is dragging.
+    touch: Option<TouchState>,
+    /// The left mouse button is dragging the scrollbar.
+    bar_drag: bool,
     needs_layout: bool,
     needs_render: bool,
     scroll_acc: f64,
@@ -231,13 +257,27 @@ impl Overlay {
             self.selected = idx;
             self.close_hover = false;
             self.needs_render = true;
+            self.follow = true;
         }
     }
 
+    /// Move the selection by keys; counts as a move of the current Alt hold.
     fn step(&mut self, delta: isize) {
         let n = self.entries.len() as isize;
         if n > 0 {
+            self.moves += 1;
             self.select((self.selected as isize + delta).rem_euclid(n) as usize);
+        }
+    }
+
+    /// Show the rows at the scrollbar position `y` (root coordinates).
+    fn scroll_to_bar(&mut self, y: f32) {
+        if let Some(l) = &self.layout {
+            let row = l.first_row_at(y);
+            if row != self.first_row {
+                self.first_row = row;
+                self.needs_layout = true;
+            }
         }
     }
 }
@@ -281,6 +321,7 @@ pub struct App {
     /// Key repeat from `wl_keyboard.repeat_info`: (keys per second, delay in ms). Rate 0 = off.
     key_repeat: (i32, i32),
     pointer: Option<WlPointer>,
+    touch: Option<WlTouch>,
     cursor_device: Option<WpCursorShapeDeviceV1>,
     pointer_pos: Option<(f32, f32)>,
     _toplevel_list: ExtForeignToplevelListV1,
@@ -363,6 +404,7 @@ impl App {
             keyboard: None,
             key_repeat: (25, 600),
             pointer: None,
+            touch: None,
             cursor_device: None,
             pointer_pos: None,
             _toplevel_list: toplevel_list,
@@ -492,7 +534,7 @@ impl App {
         if let Some(t) = self.next_fade_step(ov) {
             consider(t);
         }
-        if let Some((_, t)) = ov.repeat {
+        if let Some((_, t, _)) = ov.repeat {
             consider(t);
         }
         for e in &ov.entries {
@@ -510,8 +552,6 @@ impl App {
     fn show(&mut self, dir: isize, sticky: bool) {
         if let Some(ov) = self.overlay.as_mut() {
             ov.sticky |= sticky;
-            // Alt+Tab while the grid stays open steps; it is not an Alt tap.
-            ov.confirm_tap = false;
             if !sticky {
                 ov.step(dir);
             }
@@ -605,7 +645,11 @@ impl App {
             pressed: HashSet::new(),
             mods: 0,
             repeat: None,
-            confirm_tap: false,
+            moves: 0,
+            alt_down: false,
+            follow: true,
+            touch: None,
+            bar_drag: false,
             needs_layout: true,
             needs_render: true,
             scroll_acc: 0.0,
@@ -744,7 +788,9 @@ impl App {
             ov.fade_from.get_or_insert(now);
         }
         self.step_fade(&mut ov, now);
-        if let Some(l) = &ov.layout {
+        // Follow the selection, but leave rows scrolled by touch or the scrollbar alone.
+        if let Some(l) = ov.layout.as_ref().filter(|_| ov.follow) {
+            ov.follow = false;
             let want = l.first_row_showing(ov.selected);
             if want != l.first_row {
                 ov.first_row = want;
@@ -1076,24 +1122,26 @@ impl App {
     // ------------------------------------------------------------------------------------------
 
     /// Wayland leaves key repeat to the client: a held Tab or arrow key steps again after the
-    /// seat's repeat delay, then at its repeat rate. Shift is read on every step, so pressing it
-    /// while Tab repeats reverses the direction.
+    /// keyboard's repeat delay, slowly at first and faster after `repeat_accel_after_ms`
+    /// (see `config::repeat_rate`). Shift is read on every step, so pressing it while Tab
+    /// repeats reverses the direction.
     fn fire_key_repeat(&mut self) {
-        let (rate, _) = self.key_repeat;
+        let (kb_rate, _) = self.key_repeat;
         let Some(ov) = self.overlay.as_mut() else { return };
-        let Some((k, at)) = ov.repeat else { return };
+        let Some((k, at, since)) = ov.repeat else { return };
         let now = Instant::now();
         if now < at {
             return;
         }
-        if rate <= 0 || !ov.has_focus {
+        if kb_rate <= 0 || !ov.has_focus {
             ov.repeat = None;
             return;
         }
+        let rate = config::repeat_rate(&self.cfg, now - since, kb_rate as f32).max(1.0);
         let interval = Duration::from_secs_f64(1.0 / rate as f64);
         // After a stall (e.g. a slow layout) continue from now instead of firing a burst.
         let next = if at + interval > now { at + interval } else { now + interval };
-        ov.repeat = Some((k, next));
+        ov.repeat = Some((k, next, since));
         self.key_pressed(k);
     }
 
@@ -1102,7 +1150,8 @@ impl App {
         let Some(ov) = self.overlay.as_mut() else { return };
         if key::REPEATING.contains(&k) {
             if rate > 0 {
-                ov.repeat = Some((k, Instant::now() + Duration::from_millis(delay.max(0) as u64)));
+                let now = Instant::now();
+                ov.repeat = Some((k, now + Duration::from_millis(delay.max(0) as u64), now));
             }
         } else if !key::MODIFIERS.contains(&k) {
             // Any other key ends the repeat; modifiers do not (Shift reverses a repeating Tab).
@@ -1110,22 +1159,41 @@ impl App {
         }
     }
 
+    /// Alt (and every other hold key) released:
+    /// - after the selection was moved in this hold (Tab, Shift+Tab, arrows): switch to it;
+    /// - after a plain Alt+Tab: switch (`never`), or keep the grid open (`always`, or
+    ///   `when-shown` once the grid is visible);
+    /// - Alt pressed and released alone while the grid stays open: close it.
     fn maybe_commit_on_release(&mut self) {
         let keep_open = self.cfg.keep_open;
         let Some(ov) = self.overlay.as_mut() else { return };
-        if ov.sticky || !ov.has_focus || ov.holding() {
+        if !ov.has_focus || ov.holding() {
             return;
         }
-        match keep_open {
-            KeepOpen::Never => self.activate_selected(),
-            KeepOpen::WhenShown if !ov.visible => self.activate_selected(),
-            KeepOpen::WhenShown => ov.sticky = true,
-            KeepOpen::Always => {
-                ov.sticky = true;
-                // A quick tap released before show_delay_ms: show the grid now.
-                ov.show_at = ov.show_at.min(Instant::now());
+        if ov.sticky {
+            if !std::mem::take(&mut ov.alt_down) {
+                return;
             }
+            if ov.moves > 0 {
+                self.activate_selected();
+            } else {
+                self.hide();
+            }
+            return;
         }
+        let stay = ov.moves == 0
+            && match keep_open {
+                KeepOpen::Never => false,
+                KeepOpen::WhenShown => ov.visible,
+                KeepOpen::Always => true,
+            };
+        if !stay {
+            self.activate_selected();
+            return;
+        }
+        ov.sticky = true;
+        // A quick tap released before show_delay_ms: show the grid now.
+        ov.show_at = ov.show_at.min(Instant::now());
     }
 
     fn key_pressed(&mut self, k: u32) {
@@ -1143,12 +1211,17 @@ impl App {
                 let d = if matches!(k, key::UP | key::K) { -1 } else { 1 };
                 if let Some(l) = &ov.layout {
                     let n = l.vertical_neighbor(ov.selected, d);
+                    ov.moves += 1;
                     ov.select(n);
                 }
             }
-            key::HOME => ov.select(0),
+            key::HOME => {
+                ov.moves += 1;
+                ov.select(0);
+            }
             key::END => {
                 let n = ov.entries.len().saturating_sub(1);
+                ov.moves += 1;
                 ov.select(n);
             }
             key::W | key::Q | key::DELETE | key::BACKSPACE => self.close_selected(None),
@@ -1159,6 +1232,10 @@ impl App {
     fn pointer_moved(&mut self, x: f32, y: f32) {
         self.pointer_pos = Some((x, y));
         let Some(ov) = self.overlay.as_mut() else { return };
+        if ov.bar_drag {
+            ov.scroll_to_bar(y);
+            return;
+        }
         let Some(l) = ov.layout.as_ref().filter(|_| ov.visible) else { return };
         if let Some(i) = l.hit(x, y) {
             let close = l.cells[i].close.offset(l.panel.x, l.panel.y).contains(x, y);
@@ -1175,6 +1252,21 @@ impl App {
 
     fn pointer_button(&mut self, button: u32) {
         let Some((x, y)) = self.pointer_pos else { return };
+        if button == BTN_LEFT {
+            if let Some(ov) = self.overlay.as_mut().filter(|ov| ov.visible) {
+                if ov.layout.as_ref().is_some_and(|l| l.on_scrollbar(x, y)) {
+                    ov.bar_drag = true;
+                    ov.scroll_to_bar(y);
+                    return;
+                }
+            }
+        }
+        self.press_at(x, y, button);
+    }
+
+    /// A click or a touch tap at root-surface point (x, y): switch to the window under it,
+    /// close it on its × button (or middle button), or close the grid when outside the panel.
+    fn press_at(&mut self, x: f32, y: f32, button: u32) {
         let Some(ov) = self.overlay.as_ref() else { return };
         let Some(l) = ov.layout.as_ref().filter(|_| ov.visible) else { return };
         let hit = l.hit(x, y);
@@ -1351,6 +1443,9 @@ impl Dispatch<WlSeat, ()> for App {
             if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
                 state.keyboard = Some(seat.get_keyboard(qh, ()));
             }
+            if caps.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
+                state.touch = Some(seat.get_touch(qh, ()));
+            }
             if caps.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
                 let p = seat.get_pointer(qh, ());
                 state.cursor_device = state.cursor_shape_mgr.as_ref().map(|m| m.get_pointer(&p, qh, ()));
@@ -1396,26 +1491,75 @@ impl Dispatch<WlKeyboard, ()> for App {
                 match ks {
                     wl_keyboard::KeyState::Pressed => {
                         ov.pressed.insert(k);
-                        ov.confirm_tap = ov.sticky && key::CONFIRM_TAP.contains(&k);
+                        if ov.sticky && key::CONFIRM_TAP.contains(&k) && !ov.alt_down {
+                            // A new Alt hold on the open grid: Tab now moves and switches on
+                            // release, Alt alone closes.
+                            ov.alt_down = true;
+                            ov.moves = 0;
+                        }
                         state.start_key_repeat(k);
                         state.key_pressed(k);
                     }
                     wl_keyboard::KeyState::Released => {
                         ov.pressed.remove(&k);
-                        if ov.repeat.is_some_and(|(r, _)| r == k) {
+                        if ov.repeat.is_some_and(|(r, _, _)| r == k) {
                             ov.repeat = None;
-                        }
-                        let confirm = ov.sticky && ov.confirm_tap && key::CONFIRM_TAP.contains(&k);
-                        ov.confirm_tap = false;
-                        if confirm {
-                            state.activate_selected();
-                            return;
                         }
                         state.maybe_commit_on_release();
                     }
                     _ => {}
                 }
             }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for App {
+    fn event(state: &mut Self, _: &WlTouch, event: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let Some(ov) = state.overlay.as_mut() else { return };
+        match event {
+            wl_touch::Event::Down { surface, id, x, y, .. } => {
+                let (x, y) = (x as f32, y as f32);
+                if surface != ov.root || !ov.visible || ov.touch.is_some() {
+                    return;
+                }
+                let on_bar = ov.layout.as_ref().is_some_and(|l| l.on_scrollbar(x, y));
+                ov.touch = Some(TouchState { id, x, y, first_row: ov.first_row, on_bar, dragging: on_bar });
+                if on_bar {
+                    ov.scroll_to_bar(y);
+                }
+            }
+            wl_touch::Event::Motion { id, x, y, .. } => {
+                let Some(mut t) = ov.touch.filter(|t| t.id == id) else { return };
+                let (x, y) = (x as f32, y as f32);
+                if t.on_bar {
+                    ov.scroll_to_bar(y);
+                    return;
+                }
+                if !t.dragging && ((x - t.x).abs() > TOUCH_SLOP || (y - t.y).abs() > TOUCH_SLOP) {
+                    t.dragging = true;
+                    ov.touch = Some(t);
+                }
+                if t.dragging {
+                    if let Some(l) = &ov.layout {
+                        // Content follows the finger: dragging up shows later rows.
+                        let rows = ((t.y - y) / l.pitch).round() as isize;
+                        let row = (t.first_row as isize + rows).clamp(0, l.max_first_row() as isize) as usize;
+                        if row != ov.first_row {
+                            ov.first_row = row;
+                            ov.needs_layout = true;
+                        }
+                    }
+                }
+            }
+            wl_touch::Event::Up { id, .. } => {
+                let Some(t) = ov.touch.take_if(|t| t.id == id) else { return };
+                if !t.dragging {
+                    state.press_at(t.x, t.y, BTN_LEFT);
+                }
+            }
+            wl_touch::Event::Cancel => ov.touch = None,
             _ => {}
         }
     }
@@ -1435,6 +1579,11 @@ impl Dispatch<WlPointer, ()> for App {
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => state.pointer_moved(surface_x as f32, surface_y as f32),
             wl_pointer::Event::Button { button, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
                 state.pointer_button(button)
+            }
+            wl_pointer::Event::Button { button: BTN_LEFT, state: WEnum::Value(wl_pointer::ButtonState::Released), .. } => {
+                if let Some(ov) = state.overlay.as_mut() {
+                    ov.bar_drag = false;
+                }
             }
             wl_pointer::Event::Axis { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value, .. } => {
                 if let Some(ov) = state.overlay.as_mut() {

@@ -51,6 +51,8 @@ pub struct Layout {
     pub page_rows: usize,
     /// Scrollbar track and thumb, panel-local; `None` when everything fits.
     pub scrollbar: Option<(Rect, Rect)>,
+    /// Vertical distance from one row to the next.
+    pub pitch: f32,
 }
 
 pub const PANEL_PAD: f32 = 16.0;
@@ -148,7 +150,7 @@ pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32], first_row:
         let thumb_y = track.y + travel * first_row as f32 / max_first;
         (track, Rect { y: thumb_y.round(), h: thumb_h.round(), ..track })
     });
-    Layout { panel, cells, rows, first_row, page_rows, scrollbar }
+    Layout { panel, cells, rows, first_row, page_rows, scrollbar, pitch }
 }
 
 fn cell_widths(aspects: &[f32], th: f32, inner_max: f32) -> Vec<f32> {
@@ -255,9 +257,25 @@ impl Layout {
     }
 
     /// Largest valid first row.
-    #[cfg(test)]
     pub fn max_first_row(&self) -> usize {
         self.rows.len().saturating_sub(self.page_rows)
+    }
+
+    /// Whether root-surface point (x, y) is on the scrollbar. The hit area is widened to the
+    /// gap left of the bar, so a finger finds it too.
+    pub fn on_scrollbar(&self, x: f32, y: f32) -> bool {
+        self.scrollbar.is_some_and(|(track, _)| {
+            let wide = Rect { x: track.x - SCROLLBAR_GAP, w: track.w + SCROLLBAR_GAP + PANEL_PAD, ..track };
+            wide.contains(x - self.panel.x, y - self.panel.y)
+        })
+    }
+
+    /// First row that puts the scrollbar thumb's centre at root-surface height `y`.
+    pub fn first_row_at(&self, y: f32) -> usize {
+        let Some((track, thumb)) = self.scrollbar else { return 0 };
+        let travel = (track.h - thumb.h).max(1.0);
+        let frac = ((y - self.panel.y - track.y - thumb.h / 2.0) / travel).clamp(0.0, 1.0);
+        (frac * self.max_first_row() as f32).round() as usize
     }
 
     /// Hit test in root-surface coordinates; only cells in view can be hit.
@@ -348,6 +366,19 @@ mod scroll_tests {
     fn first_row_is_clamped() {
         let l = many(300, usize::MAX);
         assert_eq!(l.first_row, l.max_first_row());
+    }
+
+    #[test]
+    fn scrollbar_position_maps_to_rows() {
+        let l = many(300, 0);
+        let (track, _) = l.scrollbar.unwrap();
+        let (x, top, bottom) = (l.panel.x + track.x + 1.0, l.panel.y + track.y, l.panel.y + track.y + track.h);
+        assert!(l.on_scrollbar(x, top + 5.0));
+        assert!(!l.on_scrollbar(l.panel.x + 20.0, top + 5.0));
+        assert_eq!(l.first_row_at(top - 50.0), 0);
+        assert_eq!(l.first_row_at(bottom + 50.0), l.max_first_row());
+        let mid = l.first_row_at((top + bottom) / 2.0);
+        assert!(mid > 0 && mid < l.max_first_row());
     }
 
     #[test]

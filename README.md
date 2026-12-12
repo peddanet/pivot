@@ -20,12 +20,14 @@ Scroll wheel       move selection       Click outside    cancel
 A quick Alt+Tab tap (released before `show_delay_ms`) flips to the previous window without
 showing the grid, like Windows does.
 
-Holding Tab (or an arrow key) runs through the windows at your keyboard's repeat rate. With more
-windows than fit on screen, the grid scrolls by rows and follows the selection, with a scrollbar
-on its right edge.
+Holding Tab (or an arrow key) runs through the windows, slowly at first and faster after a
+second (`repeat_rate`, `repeat_max_rate`). With more windows than fit on screen, the grid scrolls
+by rows and follows the selection; a scrollbar on its right edge can be dragged with the mouse or
+a finger, and the grid itself can be dragged with a finger. Touching a window switches to it.
 
-Set `keep_open = "when-shown"` or `"always"` to keep the grid open after releasing Alt; it then
-closes on Enter, a click, Esc, or a tap of Alt on its own.
+Set `keep_open = "always"` to keep the grid open after a single Alt+Tab: pick a window with the
+mouse or by touch, or press Alt+Tab again to move and switch on release. Alt pressed and released
+on its own closes the grid. Releasing Alt after Tab moved the selection always switches.
 
 ## How it stays fast
 

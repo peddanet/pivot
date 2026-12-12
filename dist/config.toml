@@ -11,14 +11,23 @@ show_delay_ms = 70
 # appears). Faster on a held Alt+Tab; a quick tap may flash the grid.
 show_when_ready = false
 
-# What releasing Alt does:
-#   "never"      switch to the selected window (default, like Windows)
-#   "when-shown" a quick tap still flips to the previous window; once the grid is visible,
-#                releasing Alt keeps it open
-#   "always"     Alt+Tab always opens a grid that stays open (a quick tap no longer flips)
-# An open grid closes on Enter, Space, a click, Esc, or a tap of Alt (or Super) on its own,
-# which switches to the selected window. Alt+Tab while it is open moves the selection.
+# Releasing Alt after Tab (or Shift+Tab, arrows) moved the selection always switches to it.
+# What releasing Alt does after a single Alt+Tab:
+#   "never"      switch to the selected window (default, like Windows: a tap flips back)
+#   "when-shown" a quick tap still flips; if the grid was already visible, it stays open
+#   "always"     the grid stays open
+# On an open grid: click or touch a window to switch, drag or touch the scrollbar (or drag the
+# grid with a finger) to scroll, Alt+Tab / Alt+Shift+Tab moves and switches when Alt is
+# released, Alt pressed and released alone (or Esc) closes it.
 keep_open = "never"
+
+# Holding Tab or an arrow key: after the keyboard's repeat delay the selection moves at
+# repeat_rate steps/s, and after repeat_accel_after_ms it speeds up over repeat_ramp_ms to
+# repeat_max_rate. repeat_rate = 0 uses the keyboard's own repeat rate, without speed-up.
+repeat_rate = 8
+repeat_max_rate = 30
+repeat_accel_after_ms = 1000
+repeat_ramp_ms = 1500
 
 # Once the grid appears, the backdrop tint fades in over this long. 0 = appears at once.
 fade_ms = 120

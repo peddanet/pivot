@@ -27,18 +27,33 @@ pub enum SelectionStyle {
     Glow,
 }
 
-/// What releasing Alt does.
+/// What releasing Alt does when the selection was not moved after the opening Alt+Tab.
+/// Once Tab (or an arrow) moved the selection, releasing Alt always switches to it.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum KeepOpen {
-    /// Releasing Alt switches to the selected window (Windows behaviour).
+    /// Switch to the selected window (Windows behaviour: a quick tap flips to the previous one).
     #[default]
     Never,
-    /// A quick tap still flips to the previous window, but once the grid is visible, releasing
-    /// Alt keeps it open.
+    /// Quick tap still flips; if the grid was already visible, it stays open.
     WhenShown,
-    /// Alt+Tab always opens a grid that stays open; a quick tap no longer flips.
+    /// The grid stays open: pick with the mouse, touch or keys.
     Always,
+}
+
+/// Steps per second of a held Tab or arrow key, `held` after it went down. Starts at
+/// `repeat_rate`, then after `repeat_accel_after_ms` rises linearly over `repeat_ramp_ms` to
+/// `repeat_max_rate`. `repeat_rate = 0` uses the keyboard's own rate, without acceleration.
+pub fn repeat_rate(cfg: &Config, held: std::time::Duration, keyboard_rate: f32) -> f32 {
+    if cfg.repeat_rate <= 0.0 {
+        return keyboard_rate;
+    }
+    let start = cfg.repeat_rate;
+    let max = cfg.repeat_max_rate.max(start);
+    let after = std::time::Duration::from_millis(cfg.repeat_accel_after_ms);
+    let Some(extra) = held.checked_sub(after) else { return start };
+    let t = if cfg.repeat_ramp_ms == 0 { 1.0 } else { (extra.as_secs_f32() * 1000.0 / cfg.repeat_ramp_ms as f32).min(1.0) };
+    start + (max - start) * t
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -54,9 +69,17 @@ pub struct Config {
     /// `show_delay_ms` (which is then only the latest it appears). Quick Alt+Tab taps may
     /// flash the grid.
     pub show_when_ready: bool,
-    /// Keep the grid open after Alt is released. It then closes on Enter, Space, a click,
-    /// Esc, or a tap of Alt (or Super) on its own, which switches to the selected window.
+    /// Keep the grid open after an Alt+Tab whose selection was not moved. An open grid
+    /// switches on a click, a touch, Enter or Alt+Tab (released); Alt alone or Esc closes it.
     pub keep_open: KeepOpen,
+    /// Held Tab/arrow: steps per second at first (0 = keyboard repeat rate, no acceleration),
+    pub repeat_rate: f32,
+    /// ... the rate it speeds up to,
+    pub repeat_max_rate: f32,
+    /// ... how long the key must be held before it speeds up,
+    pub repeat_accel_after_ms: u64,
+    /// ... and how long the speed-up takes. The first repeat waits for the keyboard's delay.
+    pub repeat_ramp_ms: u64,
     /// How long the backdrop takes to fade from nothing to its full tint once the switcher
     /// appears. 0 = no fade.
     pub fade_ms: u64,
@@ -116,6 +139,10 @@ impl Default for Config {
             show_delay_ms: 70,
             show_when_ready: false,
             keep_open: KeepOpen::Never,
+            repeat_rate: 8.0,
+            repeat_max_rate: 30.0,
+            repeat_accel_after_ms: 1000,
+            repeat_ramp_ms: 1500,
             fade_ms: 120,
             dim_on_press: false,
             thumbnail_height: 190.0,
@@ -317,4 +344,27 @@ pub fn cosmic_icon_theme() -> Option<String> {
     let s = cosmic_config("com.system76.CosmicTk", "icon_theme")?;
     let t = s.trim().trim_matches('"').to_string();
     (!t.is_empty()).then_some(t)
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn repeat_speeds_up_after_a_second() {
+        let cfg = Config::default();
+        let r = |ms| repeat_rate(&cfg, Duration::from_millis(ms), 25.0);
+        assert_eq!(r(600), 8.0);
+        assert_eq!(r(1000), 8.0);
+        assert!(r(1750) > 8.0 && r(1750) < 30.0);
+        assert_eq!(r(2500), 30.0);
+        assert_eq!(r(10_000), 30.0);
+    }
+
+    #[test]
+    fn zero_rate_uses_the_keyboard() {
+        let cfg = Config { repeat_rate: 0.0, ..Config::default() };
+        assert_eq!(repeat_rate(&cfg, Duration::from_secs(5), 25.0), 25.0);
+    }
 }
