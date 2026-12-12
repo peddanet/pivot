@@ -7,7 +7,7 @@
 #   --only GATE  run one gate only
 #   -h, --help   this text
 #
-# Adapted from templates/check.sh of the dev-conventions bundle v28. It lives on
+# Adapted from templates/check.sh of the dev-conventions bundle v29. It lives on
 # the orphan branch tooling/gates of the fork, checked out as its own worktree,
 # so nothing of it ever enters a pull request to the upstream project. It checks
 # the main worktree of the repository (the one with Cargo.toml).
@@ -39,6 +39,9 @@ fi
 source "$HERE/output.sh"
 
 UPSTREAM_REF="${UPSTREAM_REF:-upstream/main}"
+# project name for the privacy lists: ~/.config/dev-conventions/privacy/ (shared)
+# plus ~/.config/$TOOL/privacy/ (this project), bundle v29
+TOOL="${PRIVACY_TOOL:-pivot}"
 PROJECT="$(git -C "$HERE" worktree list --porcelain | awk '/^worktree /{print $2; exit}')"
 [[ -f "$PROJECT/Cargo.toml" ]] || { echo "check.sh: no Cargo.toml in the main worktree $PROJECT" >&2; exit 2; }
 cd "$PROJECT"
@@ -80,8 +83,8 @@ need() {  # need TOOL HINT - a missing tool fails the gate instead of skipping i
 }
 privacy() {
     # set -e does not act inside "run_gate || code=$?": every step returns on failure itself
-    python3 "$HERE/privacy_scan.py" --repo "$PROJECT" --own-since "$UPSTREAM_REF" || return
-    python3 "$HERE/privacy_scan.py" --repo "$HERE" --own-since "$UPSTREAM_REF"
+    python3 "$HERE/privacy_scan.py" --tool "$TOOL" --repo "$PROJECT" --own-since "$UPSTREAM_REF" || return
+    python3 "$HERE/privacy_scan.py" --tool "$TOOL" --repo "$HERE" --own-since "$UPSTREAM_REF"
 }
 shell_scripts() {
     local files=()

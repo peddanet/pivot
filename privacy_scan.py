@@ -2,7 +2,13 @@
 """Refuse a push of a fork that contains private terms.
 
 Adapted for forks of other people's projects from ``scripts/privacy_scan.py``
-of the dev-conventions bundle v28 (same search, same rules). Two changes:
+of the dev-conventions bundle v29 (same search, same rules). Three changes:
+
+* ``--tool NAME`` reads the lists of a project (bundle v29, "one shared list
+  for all projects"): the shared lists in ``<config>/dev-conventions/privacy/``
+  plus the project's own in ``<config>/NAME/privacy/`` - never the lists of
+  other tools (the bundle's own scan reads all of them, the bundle describes
+  every project);
 
 * ``--repo PATH`` names the working copy to scan (default: the current one);
 * ``--own-since REF`` limits the scan to our own work: commit messages and
@@ -150,6 +156,7 @@ class PrivacyScan:  # pylint: disable=too-many-instance-attributes  # one object
 
     not_upstream: list[str] = []
     since: str = ""
+    tool: str = ""
 
     def __init__(self, repo: str, terms: list[str], allowed: list[str] | None = None):
         """Prepare the search.
@@ -180,7 +187,7 @@ class PrivacyScan:  # pylint: disable=too-many-instance-attributes  # one object
         """Build the regular expression of one allowed phrase.
 
         Word boundaries are required only where the phrase begins or ends
-        with a letter or digit, so ``top-level`` does not cover ``stop-level``
+        with a letter or digit, so ``work-tree`` does not cover ``network-tree``
         while ``key=`` may be followed by anything.
 
         Args:
@@ -215,6 +222,9 @@ class PrivacyScan:  # pylint: disable=too-many-instance-attributes  # one object
         """
         home = PrivacyScan.config_home()
         own = os.path.join(home, "dev-conventions", "privacy", f"{kind}list.txt")
+        if PrivacyScan.tool:
+            project = os.path.join(home, PrivacyScan.tool, "privacy", f"{kind}list.txt")
+            return [path for path in (own, project) if os.path.isfile(path)]
         others = sorted(glob.glob(os.path.join(home, "*", "privacy", f"{kind}list.txt")))
         return [path for path in [own] + [p for p in others if p != own] if os.path.isfile(path)]
 
@@ -537,14 +547,16 @@ def main() -> int:
     args = sys.argv[1:]
     repo, since = os.getcwd(), ""
     while args:
-        if args[0] in ("--repo", "--own-since") and len(args) > 1:
+        if args[0] in ("--repo", "--own-since", "--tool") and len(args) > 1:
             if args[0] == "--repo":
                 repo = os.path.abspath(args[1])
+            elif args[0] == "--tool":
+                PrivacyScan.tool = args[1]
             else:
                 since = args[1]
             args = args[2:]
         else:
-            print("usage: privacy_scan.py [--repo PATH] [--own-since REF]", file=sys.stderr)
+            print("usage: privacy_scan.py [--repo PATH] [--own-since REF] [--tool NAME]", file=sys.stderr)
             return 2
     if since:
         PrivacyScan.not_upstream = ["--not", since]

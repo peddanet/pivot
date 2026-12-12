@@ -5,7 +5,7 @@ It shares no history with the project, so nothing of it can enter a pull request
 project. The upstream project's own rules (its CI: `cargo build --release --locked`,
 `cargo test --locked`, `cargo clippy --locked -- -D warnings`) always win.
 
-The gates follow the dev-conventions bundle v28 (https://github.com/peddanet/dev-conventions)
+The gates follow the dev-conventions bundle v29 (https://github.com/peddanet/dev-conventions)
 where they do not contradict the upstream project.
 
 ## Setup (once per clone, normal user)
@@ -29,7 +29,7 @@ Run it by hand any time:
 
 | Gate | Tool | Pass |
 |---|---|---|
-| privacy | `privacy_scan.py` (bundle v28, adapted) | no private term in the lines and files added since `upstream/main`, in own commit messages; own identities no-reply |
+| privacy | `privacy_scan.py` (bundle v29, adapted) | no private term in the lines and files added since `upstream/main`, in own commit messages; own identities no-reply |
 | shell | shellcheck | no finding in `dist/*.sh` and in the scripts of this branch |
 | format | `git diff --check` | no whitespace error in own changes since `upstream/main` |
 | lint | `cargo clippy --locked --all-targets -- -D warnings` | no warning (upstream CI checks without `--all-targets`) |
@@ -51,11 +51,16 @@ Run it by hand any time:
 
 | File | Origin |
 |---|---|
-| `output.sh` | byte copy of `tools/output.sh`, bundle v28 |
-| `privacy_scan.py` | `scripts/privacy_scan.py`, bundle v28, plus `--repo` and `--own-since` |
-| `check.sh` | adapted from `templates/check.sh`, bundle v28 |
+| `output.sh` | byte copy of `tools/output.sh`, bundle v29 |
+| `privacy_scan.py` | `scripts/privacy_scan.py`, bundle v29, plus `--repo` and `--own-since` |
+| `check.sh` | adapted from `templates/check.sh`, bundle v29 |
 | `hooks/pre-push` | runs `check.sh` |
 
-Local files of the developer (not in any repository): the deny and allow lists in
-`~/.config/dev-conventions/privacy/` and `~/.config/<tool>/privacy/`, samples in the bundle's
-`examples/privacy/`.
+Local files of the developer (not in any repository), as in bundle v29 ("one shared list for all
+projects"): the shared deny list, allow list and term sources in `~/.config/dev-conventions/privacy/`
+and, if needed, this project's own `~/.config/pivot/privacy/denylist.txt` and `allowlist.txt`. The
+lists of other tools are not read. Samples: the bundle's `examples/privacy/`.
+
+Wording rule (bundle v29): the two ambiguous English words for the upper and the lower end never
+stand alone in our changes (code, comments, commit messages); use start/end, first/last,
+upper/lower, head/tail.
