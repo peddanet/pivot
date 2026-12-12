@@ -30,6 +30,11 @@
 # Exit code: 0 all passed, 1 a gate failed, 2 wrong usage or missing tool/file.
 # Runs as a normal user; it only reads the working copy (cargo writes target/).
 set -euo pipefail
+# A git hook runs with GIT_DIR (and possibly GIT_WORK_TREE, GIT_INDEX_FILE) of the
+# repository being pushed; they would override every "git -C <path>" below.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+# no bytecode next to the scripts of this branch
+export PYTHONDONTWRITEBYTECODE=1
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ! -f "$HERE/output.sh" ]]; then
     echo "check.sh: output.sh is missing next to this script" >&2
