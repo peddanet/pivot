@@ -29,7 +29,7 @@ Run it by hand any time:
 
 | Gate | Tool | Pass |
 |---|---|---|
-| privacy | `privacy_scan.py` (bundle v28, adapted) | no private term in files, paths, own commit messages; own identities no-reply |
+| privacy | `privacy_scan.py` (bundle v28, adapted) | no private term in the lines and files added since `upstream/main`, in own commit messages; own identities no-reply |
 | shell | shellcheck | no finding in `dist/*.sh` and in the scripts of this branch |
 | format | `git diff --check` | no whitespace error in own changes since `upstream/main` |
 | lint | `cargo clippy --locked --all-targets -- -D warnings` | no warning (upstream CI checks without `--all-targets`) |
@@ -43,7 +43,7 @@ Run it by hand any time:
 |---|---|---|
 | format: pycodestyle, line length 120 | `git diff --check` only | The upstream code is not formatted with rustfmt; reformatting it would bury the real change in the pull request. Own code follows the style of the surrounding upstream code. |
 | tests: branch coverage >= 90 % | not measured | Most of the code drives a Wayland compositor and runs only under one. Pure logic (layout, configuration) has unit tests. |
-| privacy: every identity of the history | own commits only (`--own-since upstream/main`) | Upstream authors' addresses are theirs to publish. |
+| privacy: every file and identity of the repository | own changes only (`--own-since upstream/main`): added lines, new or changed files, own commits | Upstream's files, screenshots and addresses are theirs to publish; private terms can only enter through our changes. |
 | CHANGELOG, `release.sh`, tags, `install.sh` of the bundle | not used | Releases are the upstream project's business; the fork only offers pull requests. The project installs with its own `dist/install.sh`. |
 | README section "How this project is built" | not added | It would change the upstream README. |
 

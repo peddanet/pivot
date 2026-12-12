@@ -5,9 +5,13 @@ Adapted for forks of other people's projects from ``scripts/privacy_scan.py``
 of the dev-conventions bundle v28 (same search, same rules). Two changes:
 
 * ``--repo PATH`` names the working copy to scan (default: the current one);
-* ``--own-since REF`` limits commit messages and identities to the commits
-  that are not in REF (e.g. ``upstream/main``): the upstream authors' real
-  addresses are theirs to publish, only our own commits must be no-reply.
+* ``--own-since REF`` limits the scan to our own work: commit messages and
+  identities of the commits that are not in REF (e.g. ``upstream/main``),
+  and of the files only the lines added since the merge base with REF
+  (working tree included; new or changed images and PDFs are read whole).
+  Upstream's files, addresses and screenshots are theirs to publish. When
+  the repository shares no history with REF (an orphan branch), every
+  tracked file is scanned.
 
 The terms are never part of the repository - a list of them would itself
 reveal what it protects. They come from local deny lists, one term per line,
@@ -145,6 +149,7 @@ class PrivacyScan:  # pylint: disable=too-many-instance-attributes  # one object
     """
 
     not_upstream: list[str] = []
+    since: str = ""
 
     def __init__(self, repo: str, terms: list[str], allowed: list[str] | None = None):
         """Prepare the search.
@@ -380,6 +385,34 @@ class PrivacyScan:  # pylint: disable=too-many-instance-attributes  # one object
             for match in self.pattern.finditer(line):
                 self.findings.append((f"{location}:{number}", match.group(1)))
 
+    def _changed_lines(self, base: str) -> dict[str, set[int] | None]:
+        """Return the files changed since a commit and the lines added to them.
+
+        Args:
+            base: Commit to compare the working tree with.
+
+        Returns:
+            Path -> numbers of the added lines; None for a binary file (read whole).
+        """
+        changed: dict[str, set[int] | None] = {}
+        for line in self._git("diff", "--numstat", base).splitlines():
+            added, _, path = line.split("\t", 2)
+            changed[path] = None if added == "-" else set()
+        path = ""
+        for line in self._git("diff", "-U0", "--no-color", base).splitlines():
+            if line.startswith("+++ "):
+                path = line[6:] if line.startswith("+++ b/") else ""
+            elif line.startswith("@@") and path and changed.get(path) is not None:
+                new = line.split(" ")[2][1:]
+                start, _, count = new.partition(",")
+                first, size = int(start), int(count) if count else 1
+                lines = changed[path]
+                if lines is not None:
+                    lines.update(range(first, first + size))
+        for path in self._git("ls-files", "--others", "--exclude-standard").splitlines():
+            changed[path] = None            # untracked: read whole if it gets added
+        return changed
+
     @staticmethod
     def mask(address: str) -> str:
         """Hide an e-mail address except its shape.
@@ -455,11 +488,28 @@ class PrivacyScan:  # pylint: disable=too-many-instance-attributes  # one object
                   "  ~/.config/dev-conventions/privacy/denylist.txt", file=sys.stderr)
             return 2
         self.tracked = {path for path in self._git("ls-files", "-z").split("\0") if path}
+        base = ""
+        if self.since:
+            try:
+                base = self._git("merge-base", self.since, "HEAD").strip()
+            except subprocess.CalledProcessError:
+                print(f"files: no common history with {self.since} - every tracked file is scanned")
+        changed = self._changed_lines(base) if base else None
         for path in sorted(self.tracked):
+            if changed is not None and path not in changed:
+                continue
             self._search(f"path {path}", path)
             text = self._text_of(path)
-            if text is not None:
-                self._search(path, text)
+            if text is None:
+                continue
+            lines = changed.get(path) if changed is not None else None
+            if lines is not None:
+                # keep the line numbers of the file, blank every line we did not add
+                text = "\n".join(line if number in lines else ""
+                                  for number, line in enumerate(text.splitlines(), 1))
+            self._search(path, text)
+        if changed is not None:
+            print(f"files: own changes since {base[:7]} only ({len(changed)} file(s))")
         log = self._git("log", "--all", *self.not_upstream, "--format=commit %h%n%B")
         self._search("commit messages", log)
         self.check_identities()
@@ -498,6 +548,7 @@ def main() -> int:
             return 2
     if since:
         PrivacyScan.not_upstream = ["--not", since]
+        PrivacyScan.since = since
         print(f"history: own commits only (not in {since})")
     for kind in ("deny", "allow"):
         for path in PrivacyScan.list_files(kind):
