@@ -75,6 +75,9 @@ impl Renderer {
         let font_px = cfg.font_size * scale;
 
         for (i, (cell, item)) in layout.cells.iter().zip(items).enumerate() {
+            if !layout.in_view(i) {
+                continue;
+            }
             let sel = i == selected;
             if pal.card.a > 0.0 {
                 fill_rrect(&mut pm, cell.rect, cell_r, pal.card, t);
@@ -145,6 +148,10 @@ impl Renderer {
                 }
                 pm.draw_pixmap(tx.round() as i32, ty.round() as i32, text.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
             }
+        }
+        if let Some((track, thumb)) = layout.scrollbar {
+            fill_rrect(&mut pm, track, track.w / 2.0, pal.text.with_alpha(0.12), t);
+            fill_rrect(&mut pm, thumb, thumb.w / 2.0, pal.text.with_alpha(0.55), t);
         }
         let b = bleed(cfg);
         if b > 0.0 {

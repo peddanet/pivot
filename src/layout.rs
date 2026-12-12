@@ -1,5 +1,7 @@
 //! Windows-style switcher grid: uniform-height thumbnails whose widths follow each window's
 //! aspect ratio, wrapped into centered rows that shrink until everything fits on screen.
+//! When even the smallest thumbnails do not fit, the panel shows as many whole rows as fit and
+//! scrolls by rows, with a scrollbar on its right edge.
 
 use crate::config::Config;
 
@@ -39,49 +41,76 @@ pub struct Cell {
 pub struct Layout {
     /// Panel rect in output (root surface) logical coordinates, pixel-snapped.
     pub panel: Rect,
+    /// Cells in panel-local coordinates of the current view: rows above the view have negative
+    /// y, rows below it lie past the panel's bottom edge. Use `in_view` before drawing one.
     pub cells: Vec<Cell>,
     pub rows: Vec<std::ops::Range<usize>>,
+    /// First row shown in the panel.
+    pub first_row: usize,
+    /// Number of whole rows the panel shows (= `rows.len()` when nothing scrolls).
+    pub page_rows: usize,
+    /// Scrollbar track and thumb, panel-local; `None` when everything fits.
+    pub scrollbar: Option<(Rect, Rect)>,
 }
 
 pub const PANEL_PAD: f32 = 16.0;
 pub const CELL_PAD: f32 = 8.0;
 pub const GAP: f32 = 6.0;
+/// Scrollbar width and the space between it and the cells.
+pub const SCROLLBAR_W: f32 = 6.0;
+pub const SCROLLBAR_GAP: f32 = 8.0;
 
 pub fn header_height(cfg: &Config) -> f32 {
     (cfg.icon_size.max(cfg.font_size * 1.45) + 8.0).round()
 }
 
-/// `aspects[i]` = width / height of window i.
-pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32]) -> Layout {
+/// `aspects[i]` = width / height of window i. `first_row` is the requested first visible row;
+/// it is clamped so the last page is full.
+pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32], first_row: usize) -> Layout {
     let header = header_height(cfg);
     let max_w = (out_w * cfg.max_width_fraction).max(200.0);
     let max_h = (out_h * cfg.max_height_fraction).max(150.0);
-    let inner_max = max_w - 2.0 * PANEL_PAD;
+    let full_inner = max_w - 2.0 * PANEL_PAD;
+    let rows_h = |n: usize, cell_h: f32| n as f32 * cell_h + n.saturating_sub(1) as f32 * GAP;
 
     let mut th = cfg.thumbnail_height;
+    let mut inner_max = full_inner;
     let (widths, rows) = loop {
-        let widths: Vec<f32> = aspects
-            .iter()
-            .map(|&a| {
-                let a = if a.is_finite() && a > 0.0 { a } else { 16.0 / 9.0 };
-                // Keep very tall/narrow windows readable and very wide ones bounded.
-                ((th * a).clamp(th * 0.75, th * 2.6) + 2.0 * CELL_PAD).min(inner_max).round()
-            })
-            .collect();
+        let widths = cell_widths(aspects, th, inner_max);
         let rows = balanced_rows(&widths, inner_max);
         let cell_h = 2.0 * CELL_PAD + header + th;
-        let total_h = rows.len() as f32 * cell_h + (rows.len().saturating_sub(1)) as f32 * GAP + 2.0 * PANEL_PAD;
-        if total_h <= max_h || th <= cfg.min_thumbnail_height {
+        let fits = rows_h(rows.len(), cell_h) + 2.0 * PANEL_PAD <= max_h;
+        if fits {
             break (widths, rows);
         }
-        th = (th * 0.92).max(cfg.min_thumbnail_height).floor();
+        if th > cfg.min_thumbnail_height {
+            th = (th * 0.92).max(cfg.min_thumbnail_height).floor();
+            continue;
+        }
+        // Smallest thumbnails and still too tall: the grid scrolls. Make room for the scrollbar
+        // once and pack again with the narrower width.
+        if inner_max == full_inner {
+            inner_max = full_inner - SCROLLBAR_W - SCROLLBAR_GAP;
+            continue;
+        }
+        break (widths, rows);
     };
 
     let cell_h = (2.0 * CELL_PAD + header + th).round();
+    let pitch = cell_h + GAP;
+    let page_rows = if rows_h(rows.len(), cell_h) + 2.0 * PANEL_PAD <= max_h {
+        rows.len()
+    } else {
+        (((max_h - 2.0 * PANEL_PAD + GAP) / pitch).floor() as usize).clamp(1, rows.len().max(1))
+    };
+    let scrolls = page_rows < rows.len();
+    let first_row = first_row.min(rows.len().saturating_sub(page_rows));
+    let bar_w = if scrolls { SCROLLBAR_W + SCROLLBAR_GAP } else { 0.0 };
+
     let row_w = |r: &std::ops::Range<usize>| widths[r.clone()].iter().sum::<f32>() + GAP * (r.len().saturating_sub(1)) as f32;
     let inner_w = rows.iter().map(row_w).fold(0.0f32, f32::max).max(160.0);
-    let panel_w = (inner_w + 2.0 * PANEL_PAD).round();
-    let panel_h = (rows.len() as f32 * cell_h + rows.len().saturating_sub(1) as f32 * GAP + 2.0 * PANEL_PAD).round();
+    let panel_w = (inner_w + bar_w + 2.0 * PANEL_PAD).round();
+    let panel_h = (rows_h(page_rows, cell_h) + 2.0 * PANEL_PAD).round();
     let panel = Rect {
         x: ((out_w - panel_w) / 2.0).round().max(0.0),
         y: ((out_h - panel_h) / 2.0).round().max(0.0),
@@ -92,7 +121,7 @@ pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32]) -> Layout 
     let mut cells = Vec::with_capacity(aspects.len());
     for (ri, r) in rows.iter().enumerate() {
         let mut x = (PANEL_PAD + (inner_w - row_w(r)) / 2.0).round();
-        let y = PANEL_PAD + ri as f32 * (cell_h + GAP);
+        let y = PANEL_PAD + (ri as f32 - first_row as f32) * pitch;
         for i in r.clone() {
             let rect = Rect { x, y, w: widths[i], h: cell_h };
             let header_r = Rect { x: x + CELL_PAD, y: y + CELL_PAD, w: widths[i] - 2.0 * CELL_PAD, h: header };
@@ -104,7 +133,33 @@ pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32]) -> Layout 
             x += widths[i] + GAP;
         }
     }
-    Layout { panel, cells, rows }
+
+    let scrollbar = scrolls.then(|| {
+        let track = Rect {
+            x: panel_w - PANEL_PAD - SCROLLBAR_W,
+            y: PANEL_PAD,
+            w: SCROLLBAR_W,
+            h: panel_h - 2.0 * PANEL_PAD,
+        };
+        let n = rows.len() as f32;
+        let thumb_h = (track.h * page_rows as f32 / n).max(SCROLLBAR_W * 3.0).min(track.h);
+        let travel = track.h - thumb_h;
+        let max_first = (rows.len() - page_rows) as f32;
+        let thumb_y = track.y + travel * first_row as f32 / max_first;
+        (track, Rect { y: thumb_y.round(), h: thumb_h.round(), ..track })
+    });
+    Layout { panel, cells, rows, first_row, page_rows, scrollbar }
+}
+
+fn cell_widths(aspects: &[f32], th: f32, inner_max: f32) -> Vec<f32> {
+    aspects
+        .iter()
+        .map(|&a| {
+            let a = if a.is_finite() && a > 0.0 { a } else { 16.0 / 9.0 };
+            // Keep very tall/narrow windows readable and very wide ones bounded.
+            ((th * a).clamp(th * 0.75, th * 2.6) + 2.0 * CELL_PAD).min(inner_max).round()
+        })
+        .collect()
 }
 
 /// Greedy packing decides how many rows are needed; then find the narrowest row limit that still
@@ -181,10 +236,34 @@ impl Layout {
             .unwrap_or(idx)
     }
 
-    /// Hit test in root-surface coordinates.
+    /// Whether cell `idx` lies in the rows the panel currently shows.
+    pub fn in_view(&self, idx: usize) -> bool {
+        let r = self.row_of(idx);
+        idx < self.cells.len() && r >= self.first_row && r < self.first_row + self.page_rows
+    }
+
+    /// The first row to show so that cell `idx` is visible, scrolling as little as possible.
+    pub fn first_row_showing(&self, idx: usize) -> usize {
+        let r = self.row_of(idx);
+        if r < self.first_row {
+            r
+        } else if r >= self.first_row + self.page_rows {
+            r + 1 - self.page_rows
+        } else {
+            self.first_row
+        }
+    }
+
+    /// Largest valid first row.
+    #[cfg(test)]
+    pub fn max_first_row(&self) -> usize {
+        self.rows.len().saturating_sub(self.page_rows)
+    }
+
+    /// Hit test in root-surface coordinates; only cells in view can be hit.
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let (px, py) = (x - self.panel.x, y - self.panel.y);
-        self.cells.iter().position(|c| c.rect.contains(px, py))
+        (0..self.cells.len()).find(|&i| self.in_view(i) && self.cells[i].rect.contains(px, py))
     }
 }
 
@@ -197,9 +276,10 @@ mod tests {
         let cfg = Config::default();
         for n in [1usize, 2, 5, 12, 40, 120] {
             let aspects: Vec<f32> = (0..n).map(|i| [1.78, 1.33, 0.6, 2.4][i % 4]).collect();
-            let l = compute(&cfg, 1920.0, 1080.0, &aspects);
+            let l = compute(&cfg, 1920.0, 1080.0, &aspects, 0);
             assert_eq!(l.cells.len(), n);
             assert!(l.panel.w <= 1920.0 * cfg.max_width_fraction + 1.0, "n={n} w={}", l.panel.w);
+            assert!(l.panel.h <= 1080.0 * cfg.max_height_fraction + 1.0, "n={n} h={}", l.panel.h);
             for c in &l.cells {
                 assert!(c.rect.x >= 0.0 && c.rect.x + c.rect.w <= l.panel.w + 0.5);
                 assert!(c.rect.x <= c.thumb.x && c.thumb.x + c.thumb.w <= c.rect.x + c.rect.w + 0.5);
@@ -210,11 +290,72 @@ mod tests {
     #[test]
     fn neighbors() {
         let cfg = Config::default();
-        let l = compute(&cfg, 1000.0, 2000.0, &[1.78; 9]);
+        let l = compute(&cfg, 1000.0, 2000.0, &[1.78; 9], 0);
         assert!(l.rows.len() > 1);
         let below = l.vertical_neighbor(0, 1);
         assert_eq!(l.row_of(below), 1);
         assert_eq!(l.vertical_neighbor(below, -1), 0);
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    fn many(n: usize, first_row: usize) -> Layout {
+        compute(&Config::default(), 1920.0, 1080.0, &vec![1.78; n], first_row)
+    }
+
+    #[test]
+    fn few_windows_do_not_scroll() {
+        let l = many(12, 5);
+        assert_eq!(l.page_rows, l.rows.len());
+        assert_eq!(l.first_row, 0);
+        assert!(l.scrollbar.is_none());
+        assert!((0..12).all(|i| l.in_view(i)));
+    }
+
+    #[test]
+    fn many_windows_scroll_by_rows() {
+        let l = many(300, 0);
+        assert!(l.page_rows < l.rows.len(), "300 windows must overflow 1080 px");
+        let (track, thumb) = l.scrollbar.expect("scrollbar");
+        assert!(thumb.y >= track.y && thumb.y + thumb.h <= track.y + track.h + 0.5);
+        // Every visible cell lies inside the panel, every hidden one outside it.
+        for (i, c) in l.cells.iter().enumerate() {
+            let inside = c.rect.y >= 0.0 && c.rect.y + c.rect.h <= l.panel.h + 0.5;
+            assert_eq!(inside, l.in_view(i), "cell {i}");
+            assert!(c.rect.x + c.rect.w <= track.x, "cell {i} overlaps the scrollbar");
+        }
+    }
+
+    #[test]
+    fn last_window_scrolls_into_view() {
+        let l = many(300, 0);
+        let last = l.cells.len() - 1;
+        assert!(!l.in_view(last));
+        let first = l.first_row_showing(last);
+        assert_eq!(first, l.max_first_row());
+        let l = many(300, first);
+        assert!(l.in_view(last));
+        let (track, thumb) = l.scrollbar.unwrap();
+        assert!((thumb.y + thumb.h - (track.y + track.h)).abs() <= 1.0, "thumb at the bottom");
+        // Wrapping back to the first window scrolls to the top again.
+        assert_eq!(l.first_row_showing(0), 0);
+    }
+
+    #[test]
+    fn first_row_is_clamped() {
+        let l = many(300, usize::MAX);
+        assert_eq!(l.first_row, l.max_first_row());
+    }
+
+    #[test]
+    fn hidden_cells_are_not_hit() {
+        let l = many(300, 0);
+        let hidden = (0..l.cells.len()).find(|&i| !l.in_view(i)).unwrap();
+        let c = &l.cells[hidden].rect;
+        assert_ne!(l.hit(l.panel.x + c.x + 1.0, l.panel.y + c.y + 1.0), Some(hidden));
     }
 }
 

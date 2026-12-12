@@ -122,6 +122,8 @@ const MOD_SUPER: u32 = 1 << 6;
 const FADE_STEPS: usize = 12;
 const BTN_LEFT: u32 = 0x110;
 const BTN_MIDDLE: u32 = 0x112;
+/// Position of previews scrolled out of view: far off every output.
+const OFFSCREEN: f32 = -100_000.0;
 
 pub struct Toplevel {
     pub ext: ExtForeignToplevelHandleV1,
@@ -158,6 +160,9 @@ struct Entry {
     cap: Option<Capture>,
     /// Preview rect in root coordinates (logical px).
     placed: Option<Rect>,
+    /// Whether the cell is in the rows the panel shows. Hidden previews are moved off the
+    /// output and stop capturing new frames until they scroll back into view.
+    in_view: bool,
 }
 
 struct Overlay {
@@ -179,6 +184,8 @@ struct Overlay {
     scale120: Option<u32>,
     int_scale: i32,
     layout: Option<Layout>,
+    /// First grid row shown when the grid scrolls; follows the selection.
+    first_row: usize,
     selected: usize,
     close_hover: bool,
     visible: bool,
@@ -547,7 +554,7 @@ impl App {
         for k in keys {
             let (surface, sub, viewport) = mk_child(self);
             let cap = self.start_capture(&k);
-            entries.push(Entry { key: k, surface, sub, viewport, cap, placed: None });
+            entries.push(Entry { key: k, surface, sub, viewport, cap, placed: None, in_view: true });
         }
         empty.destroy();
         root.commit();
@@ -570,6 +577,7 @@ impl App {
             scale120: None,
             int_scale: 1,
             layout: None,
+            first_row: 0,
             selected,
             close_hover: false,
             visible: false,
@@ -716,6 +724,13 @@ impl App {
             ov.fade_from.get_or_insert(now);
         }
         self.step_fade(&mut ov, now);
+        if let Some(l) = &ov.layout {
+            let want = l.first_row_showing(ov.selected);
+            if want != l.first_row {
+                ov.first_row = want;
+                ov.needs_layout = true;
+            }
+        }
         if ov.needs_layout {
             self.apply_layout(&mut ov);
         }
@@ -753,14 +768,27 @@ impl App {
                     .unwrap_or(16.0 / 9.0)
             })
             .collect();
-        let l = layout::compute(&self.cfg, ov.size.0 as f32, ov.size.1 as f32, &aspects);
-        if ov.layout.as_ref().is_some_and(|old| old.panel == l.panel && old.cells.iter().zip(&l.cells).all(|(a, b)| a.thumb == b.thumb) && old.cells.len() == l.cells.len()) {
+        let l = layout::compute(&self.cfg, ov.size.0 as f32, ov.size.1 as f32, &aspects, ov.first_row);
+        ov.first_row = l.first_row;
+        if ov.layout.as_ref().is_some_and(|old| {
+            old.panel == l.panel
+                && old.first_row == l.first_row
+                && old.cells.len() == l.cells.len()
+                && old.cells.iter().zip(&l.cells).all(|(a, b)| a.thumb == b.thumb)
+        }) {
             return;
         }
         let b = crate::render::bleed(&self.cfg);
         ov.panel.sub.set_position((l.panel.x - b) as i32, (l.panel.y - b) as i32);
-        for (e, cell) in ov.entries.iter_mut().zip(&l.cells) {
-            let r = cell.thumb.offset(l.panel.x, l.panel.y);
+        for (i, (e, cell)) in ov.entries.iter_mut().zip(&l.cells).enumerate() {
+            e.in_view = l.in_view(i);
+            let r = if e.in_view {
+                cell.thumb.offset(l.panel.x, l.panel.y)
+            } else {
+                // Off the output: the compositor draws nothing there, and the attached buffer
+                // stays, so the preview reappears at once when it scrolls back into view.
+                Rect { x: OFFSCREEN, y: OFFSCREEN, ..cell.thumb }
+            };
             e.sub.set_position(r.x as i32, r.y as i32);
             if e.placed.map(|p| (p.w, p.h)) != Some((r.w, r.h)) {
                 e.viewport.set_destination(r.w as i32, r.h as i32);
@@ -930,6 +958,10 @@ impl App {
             }
             // Before the panel shows, grab exactly one frame so it appears instantly with content.
             if !visible && (cap.pending.is_some() || cap.has_frame) {
+                continue;
+            }
+            // Scrolled out of view: keep the last frame, capture nothing new.
+            if !e.in_view && cap.has_frame {
                 continue;
             }
             if let Some(t) = cap.next_at {
