@@ -11,6 +11,15 @@ show_delay_ms = 70
 # appears). Faster on a held Alt+Tab; a quick tap may flash the grid.
 show_when_ready = false
 
+# What releasing Alt does:
+#   "never"      switch to the selected window (default, like Windows)
+#   "when-shown" a quick tap still flips to the previous window; once the grid is visible,
+#                releasing Alt keeps it open
+#   "always"     Alt+Tab always opens a grid that stays open (a quick tap no longer flips)
+# An open grid closes on Enter, Space, a click, Esc, or a tap of Alt (or Super) on its own,
+# which switches to the selected window. Alt+Tab while it is open moves the selection.
+keep_open = "never"
+
 # Once the grid appears, the backdrop tint fades in over this long. 0 = appears at once.
 fade_ms = 120
 # Start that fade at the Alt+Tab press instead of when the grid appears: instant feedback,

@@ -71,7 +71,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::buffers::{self, BusyFlag, GbmAllocator, Mmap};
 use crate::capture::{Capture, Constraints, Slot};
-use crate::config::{Config, Palette};
+use crate::config::{Config, KeepOpen, Palette};
 use crate::ipc::Command;
 use crate::layout::{self, Layout, Rect};
 use crate::niri::Niri;
@@ -115,6 +115,8 @@ mod key {
     pub const HOLD_KEYS: [u32; 6] = [LEFTALT, RIGHTALT, LEFTCTRL, RIGHTCTRL, LEFTMETA, RIGHTMETA];
     /// Keys that move the selection and repeat while held.
     pub const REPEATING: [u32; 9] = [TAB, LEFT, RIGHT, UP, DOWN, H, J, K, L];
+    /// Tapped alone while the grid stays open, these switch to the selection.
+    pub const CONFIRM_TAP: [u32; 4] = [LEFTALT, RIGHTALT, LEFTMETA, RIGHTMETA];
     pub const MODIFIERS: [u32; 8] = [LEFTALT, RIGHTALT, LEFTCTRL, RIGHTCTRL, LEFTMETA, RIGHTMETA, LEFTSHIFT, RIGHTSHIFT];
 }
 const MOD_SHIFT: u32 = 1 << 0;
@@ -201,6 +203,8 @@ struct Overlay {
     mods: u32,
     /// Held key that repeats, and when it fires next.
     repeat: Option<(u32, Instant)>,
+    /// While sticky: Alt (or Super) went down and nothing else happened since.
+    confirm_tap: bool,
     needs_layout: bool,
     needs_render: bool,
     scroll_acc: f64,
@@ -506,6 +510,8 @@ impl App {
     fn show(&mut self, dir: isize, sticky: bool) {
         if let Some(ov) = self.overlay.as_mut() {
             ov.sticky |= sticky;
+            // Alt+Tab while the grid stays open steps; it is not an Alt tap.
+            ov.confirm_tap = false;
             if !sticky {
                 ov.step(dir);
             }
@@ -599,6 +605,7 @@ impl App {
             pressed: HashSet::new(),
             mods: 0,
             repeat: None,
+            confirm_tap: false,
             needs_layout: true,
             needs_render: true,
             scroll_acc: 0.0,
@@ -1104,9 +1111,20 @@ impl App {
     }
 
     fn maybe_commit_on_release(&mut self) {
-        let commit = self.overlay.as_ref().is_some_and(|ov| !ov.sticky && ov.has_focus && !ov.holding());
-        if commit {
-            self.activate_selected();
+        let keep_open = self.cfg.keep_open;
+        let Some(ov) = self.overlay.as_mut() else { return };
+        if ov.sticky || !ov.has_focus || ov.holding() {
+            return;
+        }
+        match keep_open {
+            KeepOpen::Never => self.activate_selected(),
+            KeepOpen::WhenShown if !ov.visible => self.activate_selected(),
+            KeepOpen::WhenShown => ov.sticky = true,
+            KeepOpen::Always => {
+                ov.sticky = true;
+                // A quick tap released before show_delay_ms: show the grid now.
+                ov.show_at = ov.show_at.min(Instant::now());
+            }
         }
     }
 
@@ -1378,6 +1396,7 @@ impl Dispatch<WlKeyboard, ()> for App {
                 match ks {
                     wl_keyboard::KeyState::Pressed => {
                         ov.pressed.insert(k);
+                        ov.confirm_tap = ov.sticky && key::CONFIRM_TAP.contains(&k);
                         state.start_key_repeat(k);
                         state.key_pressed(k);
                     }
@@ -1385,6 +1404,12 @@ impl Dispatch<WlKeyboard, ()> for App {
                         ov.pressed.remove(&k);
                         if ov.repeat.is_some_and(|(r, _)| r == k) {
                             ov.repeat = None;
+                        }
+                        let confirm = ov.sticky && ov.confirm_tap && key::CONFIRM_TAP.contains(&k);
+                        ov.confirm_tap = false;
+                        if confirm {
+                            state.activate_selected();
+                            return;
                         }
                         state.maybe_commit_on_release();
                     }

@@ -27,6 +27,20 @@ pub enum SelectionStyle {
     Glow,
 }
 
+/// What releasing Alt does.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeepOpen {
+    /// Releasing Alt switches to the selected window (Windows behaviour).
+    #[default]
+    Never,
+    /// A quick tap still flips to the previous window, but once the grid is visible, releasing
+    /// Alt keeps it open.
+    WhenShown,
+    /// Alt+Tab always opens a grid that stays open; a quick tap no longer flips.
+    Always,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -40,6 +54,9 @@ pub struct Config {
     /// `show_delay_ms` (which is then only the latest it appears). Quick Alt+Tab taps may
     /// flash the grid.
     pub show_when_ready: bool,
+    /// Keep the grid open after Alt is released. It then closes on Enter, Space, a click,
+    /// Esc, or a tap of Alt (or Super) on its own, which switches to the selected window.
+    pub keep_open: KeepOpen,
     /// How long the backdrop takes to fade from nothing to its full tint once the switcher
     /// appears. 0 = no fade.
     pub fade_ms: u64,
@@ -98,6 +115,7 @@ impl Default for Config {
             max_fps: 0,
             show_delay_ms: 70,
             show_when_ready: false,
+            keep_open: KeepOpen::Never,
             fade_ms: 120,
             dim_on_press: false,
             thumbnail_height: 190.0,
