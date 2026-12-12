@@ -33,6 +33,9 @@ Set `caption = true` for two lines under the grid that show the selected window 
 `Path:` and `Name:` when its title carries a path (editors, terminals, file managers), else
 `App:` and `Title:`.
 
+The MRU order is kept in `$XDG_RUNTIME_DIR/pivot-<display>.mru`, so a restarted daemon (after an
+update, say) continues with the order of the session instead of the order windows were opened in.
+
 ## How it stays fast
 
 | State  | Cost |

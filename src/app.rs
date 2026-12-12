@@ -332,6 +332,9 @@ pub struct App {
     toplevels: HashMap<Key, Toplevel>,
     /// Most-recently-used order, front = currently/last focused.
     mru: Vec<Key>,
+    /// The MRU order was taken over from the file of the previous daemon; from then on every
+    /// change is written back, so a restart (e.g. an update) keeps the order.
+    mru_restored: bool,
 
     cfg: Config,
     palette: Palette,
@@ -346,7 +349,10 @@ pub fn run(listener: UnixListener) -> Res<()> {
     let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
     let qh = queue.handle();
     let mut app = App::new(&globals, &qh)?;
+    // First roundtrip: the window list; second: the windows' cosmic state (activated).
     queue.roundtrip(&mut app)?;
+    queue.roundtrip(&mut app)?;
+    app.restore_mru();
     log::info!("tracking {} windows; waiting for commands", app.toplevels.len());
     app.event_loop(&conn, &mut queue, &listener)
 }
@@ -413,6 +419,7 @@ impl App {
             source_mgr,
             toplevels: HashMap::new(),
             mru: Vec::new(),
+            mru_restored: false,
             cfg,
             palette,
             renderer,
@@ -746,6 +753,45 @@ impl App {
         if let Some(i) = self.mru.iter().position(|k| k == key) {
             let k = self.mru.remove(i);
             self.mru.insert(0, k);
+            self.save_mru();
+        }
+    }
+
+    /// Take over the MRU order the previous daemon left (same login session only: the file lies
+    /// in XDG_RUNTIME_DIR). Order: the active window, then windows the file does not know
+    /// (opened while pivot was not running), then the order of the file.
+    fn restore_mru(&mut self) {
+        let saved = std::fs::read_to_string(mru_path()).unwrap_or_default();
+        if !saved.is_empty() {
+            let toplevels = &self.toplevels;
+            let windows: Vec<(Key, &str, bool)> = self
+                .mru
+                .iter()
+                .filter_map(|k| toplevels.get(k).map(|t| (k.clone(), t.identifier.as_str(), t.activated)))
+                .collect();
+            self.mru = restored_order(windows, &saved);
+            log::info!("window order taken over from the previous run");
+        }
+        self.mru_restored = true;
+        self.save_mru();
+    }
+
+    /// Write the MRU order as one window identifier per line.
+    fn save_mru(&self) {
+        if !self.mru_restored {
+            return;
+        }
+        let text: String = self
+            .mru
+            .iter()
+            .filter_map(|k| self.toplevels.get(k))
+            .filter(|t| !t.identifier.is_empty())
+            .map(|t| format!("{}\n", t.identifier))
+            .collect();
+        let path = mru_path();
+        let tmp = path.with_extension("tmp");
+        if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)) {
+            log::warn!("cannot write {}: {e}", path.display());
         }
     }
 
@@ -1288,6 +1334,23 @@ impl App {
     }
 }
 
+/// Order the windows (key, identifier, activated) by a saved MRU file: the active window, then
+/// windows the file does not know (opened while pivot was not running), then the file's order.
+fn restored_order<K>(mut windows: Vec<(K, &str, bool)>, saved: &str) -> Vec<K> {
+    let rank: HashMap<&str, usize> = saved.lines().enumerate().map(|(i, l)| (l, i)).collect();
+    windows.sort_by_key(|(_, id, active)| if *active { (0, 0) } else { rank.get(id).map_or((1, 0), |&r| (2, r)) });
+    windows.into_iter().map(|(k, _, _)| k).collect()
+}
+
+/// File with the MRU order of the running daemon: one window identifier per line, front first.
+/// In XDG_RUNTIME_DIR, so it ends with the login session, as the identifiers do.
+fn mru_path() -> std::path::PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    let display = display.rsplit('/').next().unwrap_or("wayland-0").to_string();
+    dir.join(format!("pivot-{display}.mru"))
+}
+
 /// niri's window id for a toplevel (its ext handle identifier).
 fn niri_id(t: &Toplevel) -> Option<u64> {
     t.identifier.parse().ok()
@@ -1631,6 +1694,7 @@ impl Dispatch<ExtForeignToplevelListV1, ()> for App {
                 },
             );
             state.mru.push(key);
+            state.save_mru();
         }
     }
 
@@ -1675,6 +1739,7 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for App {
             ext_foreign_toplevel_handle_v1::Event::Closed => {
                 state.remove_entry(&key);
                 state.mru.retain(|k| k != &key);
+                state.save_mru();
                 if let Some(t) = state.toplevels.remove(&key) {
                     if let Some(c) = t.cosmic {
                         c.destroy();
@@ -1844,5 +1909,22 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, Key> for App {
         if !found {
             frame.destroy();
         }
+    }
+}
+
+#[cfg(test)]
+mod mru_tests {
+    use super::restored_order;
+
+    #[test]
+    fn order_survives_a_restart() {
+        // Creation order a, b, c, d; before the restart the user used c, then a, then b.
+        let w = vec![("a", "id-a", false), ("b", "id-b", false), ("c", "id-c", false), ("d", "id-d", false)];
+        assert_eq!(restored_order(w.clone(), "id-c\nid-a\nid-b\nid-d\n"), vec!["c", "a", "b", "d"]);
+        // The active window first, a window the file does not know right after it.
+        let mut w2 = w.clone();
+        w2[1].2 = true;
+        assert_eq!(restored_order(w2, "id-c\nid-a\nid-b\n"), vec!["b", "d", "c", "a"]);
+        assert_eq!(restored_order(w, ""), vec!["a", "b", "c", "d"]);
     }
 }
