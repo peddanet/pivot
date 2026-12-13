@@ -30,10 +30,10 @@ pub type CaptionPos = (usize, usize);
 
 /// Where a caption value was drawn, in panel pixels, for mouse selection.
 pub struct CaptionRow {
-    y0: f32,
-    y1: f32,
+    pub(crate) y0: f32,
+    pub(crate) y1: f32,
     /// x where the value text starts.
-    x: f32,
+    pub(crate) x: f32,
     /// The full value (also when drawn shortened with "…").
     pub text: String,
     /// Byte offsets with their x from `x`, left to right, first 0, last the text's length.
@@ -41,7 +41,7 @@ pub struct CaptionRow {
 }
 
 impl CaptionRow {
-    fn x_of(&self, byte: usize) -> f32 {
+    pub(crate) fn x_of(&self, byte: usize) -> f32 {
         self.stops.iter().find(|(b, _)| *b >= byte).or(self.stops.last()).map_or(0.0, |s| s.1)
     }
 

@@ -5,6 +5,8 @@ mod buffers;
 mod caption;
 mod capture;
 mod config;
+#[cfg(test)]
+mod docs_images;
 mod icons;
 mod ipc;
 mod layout;

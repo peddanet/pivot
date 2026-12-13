@@ -16,39 +16,110 @@ Arrows / hjkl      move in the grid     Enter / click    switch
 W/Q/Del/Backspace  close selected window (also middle-click or the × button)
 Scroll wheel       move selection       Click outside    cancel
 Ctrl+C             copy the caption (or the text selected in it) to the clipboard
+Drag over caption  select part of the caption (mouse or finger)
 ```
 
 A quick Alt+Tab tap (released before `show_delay_ms`) flips to the previous window without
 showing the grid, like Windows does.
 
-Holding Tab (or an arrow key) runs through the windows, slowly at first and faster after a
-second (`repeat_rate`, `repeat_max_rate`). With more windows than fit on screen, the grid scrolls
-by rows and follows the selection; a scrollbar on its right edge can be dragged with the mouse or
-a finger, and the grid itself can be dragged with a finger. Touching a window switches to it.
+## This fork
 
-Set `keep_open = "always"` to keep the grid open after a single Alt+Tab: pick a window with the
-mouse or by touch, or press Alt+Tab again to move and switch on release. Alt pressed and released
-on its own closes the grid. Releasing Alt after Tab moved the selection always switches.
+This is [peddanet/pivot](https://github.com/peddanet/pivot), a fork of
+[Sigma-studios/pivot](https://github.com/Sigma-studios/pivot); the additions live on the branch
+`feature/scroll-repeat-keep-open` and are offered upstream in
+[issue #3](https://github.com/Sigma-studios/pivot/issues/3). Each one can be switched off in
+`~/.config/pivot/config.toml`. With the shipped defaults pivot behaves as upstream, except that a
+held Tab runs through the windows, a long list scrolls, touch works and the window order survives
+a restart of the daemon.
 
-Set `caption = true` for lines under the grid that show the selected window in full: `App:`
-with the app's name from its .desktop file, then `Path:` and `Name:` when pivot knows the path,
-else `Title:`. The path comes from the title (editors, terminals, file managers); for a title
-that names an image or video (`clip.mp4 - VLC media player`) pivot looks the file up among the
-open files and command-line arguments of your processes in `/proc`, then in the recent-file lists
-(GTK's `recently-used.xbel`, VLC's `[RecentsMRL]`, also those of Flatpak and Snap apps). Drag
-over the caption with the mouse to select part of it; Ctrl+C copies the selection, or all lines
-when nothing is selected.
+| Addition | What it does | Setting (default) |
+|---|---|---|
+| Scrolling grid | More windows than fit on screen: the grid scrolls by rows and follows the selection; a scrollbar on the right can be dragged. Alt+Shift+Tab goes backwards and wraps from the first window to the last; the view scrolls along. | always on |
+| Held Tab | Holding Tab or an arrow key runs through the windows, slowly at first, faster after a second. | `key_repeat` (`true`), `repeat_rate` (8/s), `repeat_max_rate` (30/s), `repeat_accel_after_ms` (1000), `repeat_ramp_ms` (1500) |
+| Keep the grid open | A quick tap still flips to the previous window; held a little longer, the grid stays open after Alt is released. | `keep_open` (`"never"`), `show_delay_ms` (70) |
+| Pointer rests | The pointer selects a window only after resting on it, so the mouse can cross the grid to the caption; windows passed over get a thin frame. | `hover_select` (`"instant"`), `hover_rest_ms` (200) |
+| Caption | Lines under the grid with the selected window in full: App, then Path and Name, or Title. | `caption` (`false`), `caption_find_files` (`true`) |
+| Select and copy | Drag over the caption to select; Ctrl+C copies the selection, or all lines. | `caption_copy` (`true`) |
+| Touch | Tap a window to switch, drag the grid or the scrollbar to scroll, drag over the caption to select. | `touch` (`true`) |
+| Window order kept | The most-recently-used order is kept in `$XDG_RUNTIME_DIR/pivot-<display>.mru`, so a daemon restarted by an update continues with it; the file ends with the login session. | `remember_order` (`true`) |
 
-With `hover_select = "rest"` the pointer selects a window only once it has rested on it for
-`hover_rest_ms`, so moving the mouse across the grid to the caption leaves the selection alone;
-passing windows only get a thin frame. `"off"` leaves selecting to the keys and clicks.
+### How it is used
 
-Every addition of this fork can be switched off in `config.toml`: `keep_open`, `hover_select`,
-`caption` (with `caption_find_files` and `caption_copy`), `key_repeat` (with the `repeat_*`
-speeds), `touch` and `remember_order`.
+```mermaid
+flowchart TD
+    A[Alt+Tab] --> B{Alt released before<br/>show_delay_ms?}
+    B -- yes --> C[switch to the previous window]
+    B -- no --> D[grid appears]
+    D --> E{Tab or arrows moved<br/>the selection?}
+    E -- yes --> F[release Alt: switch to it]
+    E -- no --> G{keep_open}
+    G -- never --> F
+    G -- "when-shown / always" --> H[grid stays open]
+    H --> I[click or tap a window: switch]
+    H --> J[Alt+Tab, release Alt: move and switch]
+    H --> K[Alt alone or Esc: close]
+    H --> L[drag over the caption, Ctrl+C: copy]
+```
 
-The MRU order is kept in `$XDG_RUNTIME_DIR/pivot-<display>.mru`, so a restarted daemon (after an
-update, say) continues with the order of the session instead of the order windows were opened in.
+1. **Flip back:** tap Alt+Tab quickly to go to the previous window; nothing is shown.
+2. **Pick:** hold Alt, press Tab (Shift+Tab backwards) until the window is selected, release Alt.
+   Hold Tab to run through the windows; with many windows the grid scrolls along.
+3. **Look and keep it open** (`keep_open = "when-shown"`): hold Alt+Tab a little longer than
+   `show_delay_ms`; the grid stays open when you let go. Now pick a window with the mouse or by
+   touch, or press Alt+Tab again to move and switch on release. Alt alone or Esc closes it.
+4. **Read and copy** (`caption = true`): the caption shows the selected window in full. Rest the
+   pointer on a window to select it (`hover_select = "rest"`), drag over the caption to select
+   text, press Ctrl+C.
+
+![A long list: the grid scrolls by rows](docs/fork/scroll.png)
+<sub>Forty windows: the grid scrolls by rows and shows a scrollbar; the caption names the
+selected window.</sub>
+
+![Caption of a video with part of its folder selected](docs/fork/caption-select.png)
+<sub>A video: pivot found its folder, part of the path is selected with the mouse for Ctrl+C. The
+pointer passed over "Videos" on its way down, which only framed it (`hover_select = "rest"`).</sub>
+
+![Caption of an editor window with path and name](docs/fork/caption-path.png)
+<sub>An editor names its folder in the title: App, Path and Name. The pointer rests on the
+terminal, which is framed and becomes the selection after `hover_rest_ms`.</sub>
+
+![Caption of a window without a path](docs/fork/caption-title.png)
+<sub>A window without a path: App and the full Title.</sub>
+
+All pictures use demo data: a synthetic desktop and synthetic window contents, with the switcher
+drawn by pivot's real layout and rendering code (`cargo test docs_images -- --ignored`, needs the
+Papirus icon theme).
+
+### Where the caption comes from
+
+Wayland tells pivot only the title and the app id of a window. The app name comes from the app's
+.desktop file, the path from the title (editors, terminals and file managers write it there). For
+a title that names an image or video (`clip.mp4 - VLC media player`) pivot looks the file up, in
+this order: the files your own processes hold open (`/proc/<pid>/fd`), their command-line
+arguments, then the recent-file lists of GTK (`recently-used.xbel`) and VLC
+(`vlc-qt-interface.conf`), also those of Flatpak and Snap apps. Nothing leaves the machine;
+`caption_find_files = false` turns the lookup off.
+
+### The configuration this fork is used with
+
+```toml
+show_delay_ms = 250          # a tap shorter than this flips back, longer keeps the grid open
+keep_open = "when-shown"
+hover_select = "rest"
+caption = true
+```
+
+### Trying the fork
+
+```sh
+git clone https://github.com/peddanet/pivot.git
+cd pivot
+git switch feature/scroll-repeat-keep-open
+./dist/install.sh
+```
+
+`install.sh` stops a running daemon and starts the new build at once; `./dist/uninstall.sh`
+removes it again.
 
 ## How it stays fast
 
@@ -229,6 +300,9 @@ dmabuf capture falls back to shared memory.
 | `src/niri.rs` | niri backend: focus order, activation and closing over niri's IPC socket |
 | `src/ipc.rs` | Control socket (`$XDG_RUNTIME_DIR/pivot-$WAYLAND_DISPLAY.sock`) |
 | `src/shortcuts.rs` | `setup-shortcuts`: merges bindings into COSMIC's RON shortcut file |
+| `src/caption.rs` | Caption lines from a window's title, app name and found file (fork) |
+| `src/procfind.rs` | Looks up the file of an image or video title in /proc and recent-file lists (fork) |
+| `src/docs_images.rs` | Generates the fork's README pictures from demo data (test, ignored) |
 | `nix/` | Nix package and NixOS module |
 
 ## License
