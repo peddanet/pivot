@@ -825,7 +825,7 @@ impl App {
             return p.clone();
         }
         let found = crate::caption::media_name(title).and_then(|n| crate::procfind::find(&n));
-        log::debug!("media path for {title:?}: {found:?}");
+        log::info!("media file for {title:?}: {found:?}");
         self.media_paths.insert(title.to_string(), found.clone());
         found
     }

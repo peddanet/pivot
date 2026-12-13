@@ -33,8 +33,9 @@ on its own closes the grid. Releasing Alt after Tab moved the selection always s
 Set `caption = true` for two lines under the grid that show the selected window in full:
 `Path:` and `Name:` when its title carries a path (editors, terminals, file managers), else
 `App:` and `Title:`. For a title that names an image or video (`clip.mp4 - mpv`) pivot looks the
-file up among the open files and command-line arguments of your processes in `/proc` and shows
-its folder. Ctrl+C on the grid copies both lines.
+file up among the open files and command-line arguments of your processes in `/proc`, then in
+the recent-file lists (GTK's `recently-used.xbel`, VLC's `[RecentsMRL]`, also those of Flatpak
+and Snap apps) and shows its folder. Ctrl+C on the grid copies both lines.
 
 The MRU order is kept in `$XDG_RUNTIME_DIR/pivot-<display>.mru`, so a restarted daemon (after an
 update, say) continues with the order of the session instead of the order windows were opened in.

@@ -32,7 +32,7 @@ fn parts(title: &str) -> Vec<String> {
 
 /// The image or video file name a title shows, if any ("clip.mp4 - mpv").
 pub fn media_name(title: &str) -> Option<String> {
-    parts(title).into_iter().find(|p| crate::procfind::is_media_name(p))
+    parts(title).iter().find_map(|p| crate::procfind::media_prefix(p)).map(str::to_string)
 }
 
 /// The two caption lines as plain text, for the clipboard.
