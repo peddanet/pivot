@@ -76,7 +76,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::buffers::{self, BusyFlag, GbmAllocator, Mmap};
 use crate::capture::{Capture, Constraints, Slot};
-use crate::config::{self, Config, KeepOpen, Palette};
+use crate::config::{self, Config, HoverSelect, KeepOpen, Palette};
 use crate::ipc::Command;
 use crate::layout::{self, Layout, Rect};
 use crate::niri::Niri;
@@ -186,6 +186,8 @@ struct TouchState {
     y: f32,
     first_row: usize,
     on_bar: bool,
+    /// The finger went down on the caption: it selects text instead of scrolling or tapping.
+    on_caption: bool,
     dragging: bool,
 }
 
@@ -239,6 +241,9 @@ struct Overlay {
     /// Caption text selected with the mouse: (anchor, head), and whether the button is held.
     cap_sel: Option<(CaptionPos, CaptionPos)>,
     cap_drag: bool,
+    /// Window under the pointer that is not selected (yet), and when resting selects it
+    /// (`hover_select = "rest"`; None with "off").
+    hover: Option<(usize, Option<Instant>)>,
     needs_layout: bool,
     needs_render: bool,
     scroll_acc: f64,
@@ -268,6 +273,7 @@ impl Overlay {
         if idx < self.entries.len() && idx != self.selected {
             self.selected = idx;
             self.cap_sel = None;
+            self.hover = None;
             self.close_hover = false;
             self.needs_render = true;
             self.follow = true;
@@ -571,6 +577,9 @@ impl App {
         if let Some((_, t, _)) = ov.repeat {
             consider(t);
         }
+        if let Some((_, Some(t))) = ov.hover {
+            consider(t);
+        }
         for e in &ov.entries {
             if let Some(t) = e.cap.as_ref().filter(|c| c.frame.is_none() && !c.stopped).and_then(|c| c.next_at) {
                 consider(t);
@@ -687,6 +696,7 @@ impl App {
             bar_drag: false,
             cap_sel: None,
             cap_drag: false,
+            hover: None,
             needs_layout: true,
             needs_render: true,
             scroll_acc: 0.0,
@@ -791,6 +801,11 @@ impl App {
     /// in XDG_RUNTIME_DIR). Order: the active window, then windows the file does not know
     /// (opened while pivot was not running), then the order of the file.
     fn restore_mru(&mut self) {
+        if !self.cfg.remember_order {
+            // Turned on later (the config is read again at every Alt+Tab): start saving then.
+            self.mru_restored = true;
+            return;
+        }
         let saved = std::fs::read_to_string(mru_path()).unwrap_or_default();
         if !saved.is_empty() {
             let toplevels = &self.toplevels;
@@ -808,7 +823,7 @@ impl App {
 
     /// Write the MRU order as one window identifier per line.
     fn save_mru(&self) {
-        if !self.mru_restored {
+        if !self.mru_restored || !self.cfg.remember_order {
             return;
         }
         let text: String = self
@@ -830,7 +845,11 @@ impl App {
         if let Some(p) = self.media_paths.get(title) {
             return p.clone();
         }
-        let found = crate::caption::media_name(title).and_then(|n| crate::procfind::find(&n));
+        let found = if self.cfg.caption_find_files {
+            crate::caption::media_name(title).and_then(|n| crate::procfind::find(&n))
+        } else {
+            None
+        };
         log::info!("media file for {title:?}: {found:?}");
         self.media_paths.insert(title.to_string(), found.clone());
         found
@@ -902,6 +921,11 @@ impl App {
             ov.fade_from.get_or_insert(now);
         }
         self.step_fade(&mut ov, now);
+        if let Some((i, Some(at))) = ov.hover {
+            if now >= at {
+                ov.select(i);
+            }
+        }
         // Follow the selection, but leave rows scrolled by touch or the scrollbar alone.
         if let Some(l) = ov.layout.as_ref().filter(|_| ov.follow) {
             ov.follow = false;
@@ -1005,6 +1029,7 @@ impl App {
                     has_preview: e.cap.as_ref().is_some_and(|c| c.has_frame && !c.stopped),
                     file: if i == ov.selected { file.as_deref() } else { None },
                     sel: ov.cap_sel.filter(|_| i == ov.selected).map(|(a, b)| if a <= b { (a, b) } else { (b, a) }),
+                    hovered: ov.hover.is_some_and(|h| h.0 == i),
                 }
             })
             .collect();
@@ -1271,7 +1296,7 @@ impl App {
         let (rate, delay) = self.key_repeat;
         let Some(ov) = self.overlay.as_mut() else { return };
         if key::REPEATING.contains(&k) {
-            if rate > 0 {
+            if rate > 0 && self.cfg.key_repeat {
                 let now = Instant::now();
                 ov.repeat = Some((k, now + Duration::from_millis(delay.max(0) as u64), now));
             }
@@ -1346,7 +1371,7 @@ impl App {
                 ov.moves += 1;
                 ov.select(n);
             }
-            key::C if ov.ctrl() => self.copy_caption(),
+            key::C if ov.ctrl() && self.cfg.caption_copy => self.copy_caption(),
             key::W | key::Q | key::DELETE | key::BACKSPACE => self.close_selected(None),
             _ => {}
         }
@@ -1356,12 +1381,9 @@ impl App {
         self.pointer_pos = Some((x, y));
         let Some(ov) = self.overlay.as_mut() else { return };
         if ov.cap_drag {
-            if let (Some(l), Some((anchor, _))) = (ov.layout.as_ref(), ov.cap_sel) {
-                let s = ov.scale();
-                if let Some(head) = self.renderer.caption_pos((x - l.panel.x) * s, (y - l.panel.y) * s, true) {
-                    ov.cap_sel = Some((anchor, head));
-                    ov.needs_render = true;
-                }
+            if let (Some((anchor, _)), Some(head)) = (ov.cap_sel, caption_at(&self.renderer, ov, x, y, true)) {
+                ov.cap_sel = Some((anchor, head));
+                ov.needs_render = true;
             }
             return;
         }
@@ -1372,14 +1394,36 @@ impl App {
         let Some(l) = ov.layout.as_ref().filter(|_| ov.visible) else { return };
         if let Some(i) = l.hit(x, y) {
             let close = l.cells[i].close.offset(l.panel.x, l.panel.y).contains(x, y);
-            ov.select(i);
+            let rest = Duration::from_millis(self.cfg.hover_rest_ms);
+            match self.cfg.hover_select {
+                HoverSelect::Instant => ov.select(i),
+                _ if i == ov.selected => {
+                    if ov.hover.take().is_some() {
+                        ov.needs_render = true;
+                    }
+                }
+                mode => {
+                    // Every movement restarts the rest: only a pointer that stays still selects.
+                    let at = (mode == HoverSelect::Rest).then(|| Instant::now() + rest);
+                    if ov.hover.map(|h| h.0) != Some(i) {
+                        ov.needs_render = true;
+                    }
+                    ov.hover = Some((i, at));
+                }
+            }
+            let close = close && i == ov.selected;
             if close != ov.close_hover {
                 ov.close_hover = close;
                 ov.needs_render = true;
             }
-        } else if ov.close_hover {
-            ov.close_hover = false;
-            ov.needs_render = true;
+        } else {
+            if ov.hover.take().is_some() {
+                ov.needs_render = true;
+            }
+            if ov.close_hover {
+                ov.close_hover = false;
+                ov.needs_render = true;
+            }
         }
     }
 
@@ -1393,9 +1437,9 @@ impl App {
                     return;
                 }
                 // Press on the caption: start selecting its text (Ctrl+C copies the selection).
-                if let Some(l) = ov.layout.as_ref().filter(|l| l.caption.is_some_and(|c| c.offset(l.panel.x, l.panel.y).contains(x, y))) {
-                    let s = ov.scale();
-                    let pos = self.renderer.caption_pos((x - l.panel.x) * s, (y - l.panel.y) * s, false);
+                let on_caption = ov.layout.as_ref().is_some_and(|l| l.caption.is_some_and(|c| c.offset(l.panel.x, l.panel.y).contains(x, y)));
+                if on_caption {
+                    let pos = caption_at(&self.renderer, ov, x, y, false).filter(|_| self.cfg.caption_copy);
                     ov.cap_sel = pos.map(|p| (p, p));
                     ov.cap_drag = pos.is_some();
                     ov.needs_render = true;
@@ -1428,6 +1472,17 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// Caption position under the logical surface point (x, y). Without `clamp` the point must lie
+/// on the caption; with it (while dragging) the nearest row is taken.
+fn caption_at(renderer: &Renderer, ov: &Overlay, x: f32, y: f32, clamp: bool) -> Option<CaptionPos> {
+    let l = ov.layout.as_ref().filter(|_| ov.visible)?;
+    if !clamp && !l.caption.is_some_and(|c| c.offset(l.panel.x, l.panel.y).contains(x, y)) {
+        return None;
+    }
+    let s = ov.scale();
+    renderer.caption_pos((x - l.panel.x) * s, (y - l.panel.y) * s, clamp)
 }
 
 /// Order the windows (key, identifier, activated) by a saved MRU file: the active window, then
@@ -1680,6 +1735,9 @@ impl Dispatch<WlKeyboard, ()> for App {
 
 impl Dispatch<WlTouch, ()> for App {
     fn event(state: &mut Self, _: &WlTouch, event: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if !state.cfg.touch {
+            return;
+        }
         let Some(ov) = state.overlay.as_mut() else { return };
         match event {
             wl_touch::Event::Down { surface, id, x, y, .. } => {
@@ -1688,7 +1746,13 @@ impl Dispatch<WlTouch, ()> for App {
                     return;
                 }
                 let on_bar = ov.layout.as_ref().is_some_and(|l| l.on_scrollbar(x, y));
-                ov.touch = Some(TouchState { id, x, y, first_row: ov.first_row, on_bar, dragging: on_bar });
+                let cap = if state.cfg.caption_copy { caption_at(&state.renderer, ov, x, y, false) } else { None };
+                let on_caption = cap.is_some();
+                if let Some(p) = cap {
+                    ov.cap_sel = Some((p, p));
+                    ov.needs_render = true;
+                }
+                ov.touch = Some(TouchState { id, x, y, first_row: ov.first_row, on_bar, on_caption, dragging: on_bar });
                 if on_bar {
                     ov.scroll_to_bar(y);
                 }
@@ -1696,6 +1760,13 @@ impl Dispatch<WlTouch, ()> for App {
             wl_touch::Event::Motion { id, x, y, .. } => {
                 let Some(mut t) = ov.touch.filter(|t| t.id == id) else { return };
                 let (x, y) = (x as f32, y as f32);
+                if t.on_caption {
+                    if let (Some((anchor, _)), Some(head)) = (ov.cap_sel, caption_at(&state.renderer, ov, x, y, true)) {
+                        ov.cap_sel = Some((anchor, head));
+                        ov.needs_render = true;
+                    }
+                    return;
+                }
                 if t.on_bar {
                     ov.scroll_to_bar(y);
                     return;
@@ -1718,7 +1789,7 @@ impl Dispatch<WlTouch, ()> for App {
             }
             wl_touch::Event::Up { id, .. } => {
                 let Some(t) = ov.touch.take_if(|t| t.id == id) else { return };
-                if !t.dragging {
+                if !t.dragging && !t.on_caption {
                     state.press_at(t.x, t.y, BTN_LEFT);
                 }
             }
@@ -1738,7 +1809,13 @@ impl Dispatch<WlPointer, ()> for App {
                 // Don't select on enter: the pointer may simply be resting where the panel appeared.
                 state.pointer_pos = Some((surface_x as f32, surface_y as f32));
             }
-            wl_pointer::Event::Leave { .. } => state.pointer_pos = None,
+            wl_pointer::Event::Leave { .. } => {
+                state.pointer_pos = None;
+                if let Some(ov) = state.overlay.as_mut().filter(|ov| ov.hover.is_some()) {
+                    ov.hover = None;
+                    ov.needs_render = true;
+                }
+            }
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => state.pointer_moved(surface_x as f32, surface_y as f32),
             wl_pointer::Event::Button { button, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
                 state.pointer_button(button)

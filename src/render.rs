@@ -21,6 +21,8 @@ pub struct Item<'a> {
     pub file: Option<&'a std::path::Path>,
     /// Text selected with the mouse in the caption: (row, byte) of its start and end.
     pub sel: Option<(CaptionPos, CaptionPos)>,
+    /// The pointer is over this window but has not selected it (`hover_select = "rest"`).
+    pub hovered: bool,
 }
 
 /// A place in the caption text: row and byte offset into that row's value.
@@ -117,6 +119,8 @@ impl Renderer {
             }
             if sel {
                 draw_selection(&mut pm, cfg, pal, cell, cell_r, t);
+            } else if item.hovered {
+                stroke_rrect(&mut pm, inset(cell.rect, 1.0), cell_r - 1.0, pal.accent.with_alpha(0.55), 1.5, t);
             }
             if cfg.thumb_shadow > 0.0 {
                 let th = scaled(cell.thumb, scale);
@@ -603,7 +607,7 @@ mod caption_tests {
         let pal = Palette::resolve(&cfg);
         let mut r = Renderer::new(None);
         let f = std::path::Path::new("/home/demo/Videos/clip.mp4");
-        let item = Item { title: "clip.mp4 - mpv", app_id: "mpv", has_preview: false, file: Some(f), sel: None };
+        let item = Item { title: "clip.mp4 - mpv", app_id: "mpv", has_preview: false, file: Some(f), sel: None, hovered: false };
         let l = crate::layout::compute(&cfg, 1920.0, 1080.0, &[1.6], 0);
         r.render(&cfg, &pal, &l, &[item], 0, false, 1.0).expect("panel");
         assert_eq!(r.caption_rows.len(), 3);

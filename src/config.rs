@@ -41,6 +41,20 @@ pub enum KeepOpen {
     Always,
 }
 
+/// What resting the mouse pointer on a window does.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum HoverSelect {
+    /// Select the window under the pointer at once.
+    #[default]
+    Instant,
+    /// Select it once the pointer has rested on it for `hover_rest_ms`; passing over windows
+    /// (on the way to the caption, say) only frames them.
+    Rest,
+    /// Never: only a click selects (and switches).
+    Off,
+}
+
 /// Steps per second of a held Tab or arrow key, `held` after it went down. Starts at
 /// `repeat_rate`, then after `repeat_accel_after_ms` rises linearly over `repeat_ramp_ms` to
 /// `repeat_max_rate`. `repeat_rate = 0` uses the keyboard's own rate, without acceleration.
@@ -72,9 +86,22 @@ pub struct Config {
     /// Keep the grid open after an Alt+Tab whose selection was not moved. An open grid
     /// switches on a click, a touch, Enter or Alt+Tab (released); Alt alone or Esc closes it.
     pub keep_open: KeepOpen,
+    /// Whether the pointer resting on a window selects it, and after how long (`rest`).
+    pub hover_select: HoverSelect,
+    pub hover_rest_ms: u64,
     /// Two lines under the grid for the selected window: its path and name when the title
     /// carries a path, else its app and the full title.
     pub caption: bool,
+    /// Look the folder of an image or video up in /proc and the recent-file lists.
+    pub caption_find_files: bool,
+    /// Select caption text with the mouse or a finger; Ctrl+C copies it.
+    pub caption_copy: bool,
+    /// Run through the windows while Tab or an arrow key is held.
+    pub key_repeat: bool,
+    /// Touchscreen: tap to switch, drag to scroll or to select caption text.
+    pub touch: bool,
+    /// Keep the window order in XDG_RUNTIME_DIR so a restarted daemon continues with it.
+    pub remember_order: bool,
     /// Held Tab/arrow: steps per second at first (0 = keyboard repeat rate, no acceleration),
     pub repeat_rate: f32,
     /// ... the rate it speeds up to,
@@ -142,7 +169,14 @@ impl Default for Config {
             show_delay_ms: 70,
             show_when_ready: false,
             keep_open: KeepOpen::Never,
+            hover_select: HoverSelect::Instant,
+            hover_rest_ms: 200,
             caption: false,
+            caption_find_files: true,
+            caption_copy: true,
+            key_repeat: true,
+            touch: true,
+            remember_order: true,
             repeat_rate: 8.0,
             repeat_max_rate: 30.0,
             repeat_accel_after_ms: 1000,
@@ -370,5 +404,27 @@ mod repeat_tests {
     fn zero_rate_uses_the_keyboard() {
         let cfg = Config { repeat_rate: 0.0, ..Config::default() };
         assert_eq!(repeat_rate(&cfg, Duration::from_secs(5), 25.0), 25.0);
+    }
+
+    #[test]
+    fn sample_config_matches_the_defaults() {
+        let sample: Config = toml::from_str(include_str!("../dist/config.toml")).expect("dist/config.toml parses");
+        let d = Config::default();
+        assert_eq!(
+            (sample.keep_open, sample.hover_select, sample.hover_rest_ms, sample.show_delay_ms, sample.caption),
+            (d.keep_open, d.hover_select, d.hover_rest_ms, d.show_delay_ms, d.caption)
+        );
+        assert_eq!(
+            (sample.caption_find_files, sample.caption_copy, sample.key_repeat, sample.touch, sample.remember_order),
+            (d.caption_find_files, d.caption_copy, d.key_repeat, d.touch, d.remember_order)
+        );
+        assert_eq!((sample.repeat_rate, sample.repeat_max_rate), (d.repeat_rate, d.repeat_max_rate));
+    }
+
+    #[test]
+    fn fork_options_parse() {
+        let c: Config = toml::from_str("hover_select = \"rest\"\nkeep_open = \"when-shown\"\ntouch = false\n").unwrap();
+        assert_eq!((c.hover_select, c.keep_open, c.touch), (HoverSelect::Rest, KeepOpen::WhenShown, false));
+        assert!(toml::from_str::<Config>("hover_select = \"sometimes\"\n").is_err());
     }
 }

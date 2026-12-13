@@ -39,6 +39,14 @@ open files and command-line arguments of your processes in `/proc`, then in the 
 over the caption with the mouse to select part of it; Ctrl+C copies the selection, or all lines
 when nothing is selected.
 
+With `hover_select = "rest"` the pointer selects a window only once it has rested on it for
+`hover_rest_ms`, so moving the mouse across the grid to the caption leaves the selection alone;
+passing windows only get a thin frame. `"off"` leaves selecting to the keys and clicks.
+
+Every addition of this fork can be switched off in `config.toml`: `keep_open`, `hover_select`,
+`caption` (with `caption_find_files` and `caption_copy`), `key_repeat` (with the `repeat_*`
+speeds), `touch` and `remember_order`.
+
 The MRU order is kept in `$XDG_RUNTIME_DIR/pivot-<display>.mru`, so a restarted daemon (after an
 update, say) continues with the order of the session instead of the order windows were opened in.
 
