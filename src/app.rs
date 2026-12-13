@@ -80,7 +80,7 @@ use crate::config::{self, Config, KeepOpen, Palette};
 use crate::ipc::Command;
 use crate::layout::{self, Layout, Rect};
 use crate::niri::Niri;
-use crate::render::{Item, Renderer};
+use crate::render::{CaptionPos, Item, Renderer};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -236,6 +236,9 @@ struct Overlay {
     touch: Option<TouchState>,
     /// The left mouse button is dragging the scrollbar.
     bar_drag: bool,
+    /// Caption text selected with the mouse: (anchor, head), and whether the button is held.
+    cap_sel: Option<(CaptionPos, CaptionPos)>,
+    cap_drag: bool,
     needs_layout: bool,
     needs_render: bool,
     scroll_acc: f64,
@@ -264,6 +267,7 @@ impl Overlay {
     fn select(&mut self, idx: usize) {
         if idx < self.entries.len() && idx != self.selected {
             self.selected = idx;
+            self.cap_sel = None;
             self.close_hover = false;
             self.needs_render = true;
             self.follow = true;
@@ -681,6 +685,8 @@ impl App {
             follow: true,
             touch: None,
             bar_drag: false,
+            cap_sel: None,
+            cap_drag: false,
             needs_layout: true,
             needs_render: true,
             scroll_acc: 0.0,
@@ -835,8 +841,13 @@ impl App {
         let Some(ov) = self.overlay.as_ref() else { return };
         let Some(t) = ov.entries.get(ov.selected).and_then(|e| self.toplevels.get(&e.key)) else { return };
         let (title, app_id) = (t.title.clone(), t.app_id.clone());
+        let sel = ov.cap_sel;
         let file = self.media_path(&title);
-        let text = crate::caption::plain(&crate::caption::rows(&title, &app_id, file.as_deref()));
+        let app_name = self.renderer.icons.app_name(&app_id);
+        let text = match sel.filter(|(a, b)| a != b) {
+            Some((a, b)) => self.renderer.caption_text(a, b),
+            None => crate::caption::plain(&crate::caption::rows(&title, &app_id, app_name.as_deref(), file.as_deref())),
+        };
         let (Some(mgr), Some(dev)) = (self.data_device_mgr.as_ref(), self.data_device.as_ref()) else {
             log::warn!("compositor offers no clipboard (wl_data_device)");
             return;
@@ -993,6 +1004,7 @@ impl App {
                     app_id: t.map(|t| t.app_id.as_str()).unwrap_or(""),
                     has_preview: e.cap.as_ref().is_some_and(|c| c.has_frame && !c.stopped),
                     file: if i == ov.selected { file.as_deref() } else { None },
+                    sel: ov.cap_sel.filter(|_| i == ov.selected).map(|(a, b)| if a <= b { (a, b) } else { (b, a) }),
                 }
             })
             .collect();
@@ -1343,6 +1355,16 @@ impl App {
     fn pointer_moved(&mut self, x: f32, y: f32) {
         self.pointer_pos = Some((x, y));
         let Some(ov) = self.overlay.as_mut() else { return };
+        if ov.cap_drag {
+            if let (Some(l), Some((anchor, _))) = (ov.layout.as_ref(), ov.cap_sel) {
+                let s = ov.scale();
+                if let Some(head) = self.renderer.caption_pos((x - l.panel.x) * s, (y - l.panel.y) * s, true) {
+                    ov.cap_sel = Some((anchor, head));
+                    ov.needs_render = true;
+                }
+            }
+            return;
+        }
         if ov.bar_drag {
             ov.scroll_to_bar(y);
             return;
@@ -1368,6 +1390,15 @@ impl App {
                 if ov.layout.as_ref().is_some_and(|l| l.on_scrollbar(x, y)) {
                     ov.bar_drag = true;
                     ov.scroll_to_bar(y);
+                    return;
+                }
+                // Press on the caption: start selecting its text (Ctrl+C copies the selection).
+                if let Some(l) = ov.layout.as_ref().filter(|l| l.caption.is_some_and(|c| c.offset(l.panel.x, l.panel.y).contains(x, y))) {
+                    let s = ov.scale();
+                    let pos = self.renderer.caption_pos((x - l.panel.x) * s, (y - l.panel.y) * s, false);
+                    ov.cap_sel = pos.map(|p| (p, p));
+                    ov.cap_drag = pos.is_some();
+                    ov.needs_render = true;
                     return;
                 }
             }
@@ -1715,6 +1746,7 @@ impl Dispatch<WlPointer, ()> for App {
             wl_pointer::Event::Button { button: BTN_LEFT, state: WEnum::Value(wl_pointer::ButtonState::Released), .. } => {
                 if let Some(ov) = state.overlay.as_mut() {
                     ov.bar_drag = false;
+                    ov.cap_drag = false;
                 }
             }
             wl_pointer::Event::Axis { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value, .. } => {

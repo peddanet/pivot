@@ -21,11 +21,10 @@ show_when_ready = false
 # released, Alt pressed and released alone (or Esc) closes it.
 keep_open = "never"
 
-# Two lines under the grid for the selected window, with its full text: "Path:" and "Name:"
-# when its title carries a path (editors, terminals, file managers), else "App:" and "Title:".
-# pivot sees only a window's title and app id, so the path comes from the title; for an image
-# or video it is looked up in /proc and in the recent-file lists (GTK, VLC). Ctrl+C on the grid
-# copies both lines.
+# Lines under the grid for the selected window, with its full text: "App:" (name from the
+# app's .desktop file), then "Path:" and "Name:" when pivot knows the path (from the title, or
+# for an image or video from /proc and the recent-file lists of GTK and VLC), else "Title:".
+# Drag over it with the mouse to select; Ctrl+C on the grid copies the selection or all lines.
 caption = false
 
 # Holding Tab or an arrow key: after the keyboard's repeat delay the selection moves at

@@ -15,7 +15,7 @@ Alt+Shift+Tab      previous             Esc              cancel
 Arrows / hjkl      move in the grid     Enter / click    switch
 W/Q/Del/Backspace  close selected window (also middle-click or the × button)
 Scroll wheel       move selection       Click outside    cancel
-Ctrl+C             copy the selected window's caption lines to the clipboard
+Ctrl+C             copy the caption (or the text selected in it) to the clipboard
 ```
 
 A quick Alt+Tab tap (released before `show_delay_ms`) flips to the previous window without
@@ -30,12 +30,14 @@ Set `keep_open = "always"` to keep the grid open after a single Alt+Tab: pick a 
 mouse or by touch, or press Alt+Tab again to move and switch on release. Alt pressed and released
 on its own closes the grid. Releasing Alt after Tab moved the selection always switches.
 
-Set `caption = true` for two lines under the grid that show the selected window in full:
-`Path:` and `Name:` when its title carries a path (editors, terminals, file managers), else
-`App:` and `Title:`. For a title that names an image or video (`clip.mp4 - mpv`) pivot looks the
-file up among the open files and command-line arguments of your processes in `/proc`, then in
-the recent-file lists (GTK's `recently-used.xbel`, VLC's `[RecentsMRL]`, also those of Flatpak
-and Snap apps) and shows its folder. Ctrl+C on the grid copies both lines.
+Set `caption = true` for lines under the grid that show the selected window in full: `App:`
+with the app's name from its .desktop file, then `Path:` and `Name:` when pivot knows the path,
+else `Title:`. The path comes from the title (editors, terminals, file managers); for a title
+that names an image or video (`clip.mp4 - VLC media player`) pivot looks the file up among the
+open files and command-line arguments of your processes in `/proc`, then in the recent-file lists
+(GTK's `recently-used.xbel`, VLC's `[RecentsMRL]`, also those of Flatpak and Snap apps). Drag
+over the caption with the mouse to select part of it; Ctrl+C copies the selection, or all lines
+when nothing is selected.
 
 The MRU order is kept in `$XDG_RUNTIME_DIR/pivot-<display>.mru`, so a restarted daemon (after an
 update, say) continues with the order of the session instead of the order windows were opened in.

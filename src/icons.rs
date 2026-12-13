@@ -7,9 +7,16 @@ use std::time::{Duration, Instant};
 use resvg::tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 use resvg::usvg;
 
+/// What pivot takes from a .desktop file: its icon and its display name (`Name=`).
+#[derive(Clone)]
+struct DesktopEntry {
+    icon: String,
+    name: Option<String>,
+}
+
 pub struct IconCache {
     theme: String,
-    desktop: HashMap<String, String>,
+    desktop: HashMap<String, DesktopEntry>,
     desktop_scanned: Option<Instant>,
     icons: HashMap<(String, u32), Option<Pixmap>>,
 }
@@ -53,16 +60,24 @@ impl IconCache {
         self.icons.get(&key).and_then(|o| o.as_ref())
     }
 
-    fn icon_name(&self, app_id: &str) -> String {
+    fn entry(&self, app_id: &str) -> Option<&DesktopEntry> {
         let lower = app_id.to_lowercase();
-        if let Some(i) = self.desktop.get(&lower) {
-            return i.clone();
-        }
         // Reverse-DNS desktop files: "org.foo.Bar.desktop" for app_id "bar".
-        if let Some((_, i)) = self.desktop.iter().find(|(k, _)| k.rsplit('.').next() == Some(lower.as_str())) {
-            return i.clone();
+        self.desktop
+            .get(&lower)
+            .or_else(|| self.desktop.iter().find(|(k, _)| k.rsplit('.').next() == Some(lower.as_str())).map(|(_, e)| e))
+    }
+
+    fn icon_name(&self, app_id: &str) -> String {
+        self.entry(app_id).map_or_else(|| app_id.to_string(), |e| e.icon.clone())
+    }
+
+    /// The app's display name from its .desktop file ("VLC media player" for app id "vlc").
+    pub fn app_name(&self, app_id: &str) -> Option<String> {
+        if app_id.is_empty() {
+            return None;
         }
-        app_id.to_string()
+        self.entry(app_id).and_then(|e| e.name.clone())
     }
 
     fn load(&self, app_id: &str, px: u32) -> Option<Pixmap> {
@@ -104,7 +119,7 @@ fn data_dirs() -> Vec<PathBuf> {
     v
 }
 
-fn scan_desktop_dir(dir: &Path, map: &mut HashMap<String, String>) {
+fn scan_desktop_dir(dir: &Path, map: &mut HashMap<String, DesktopEntry>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let path = e.path();
@@ -117,6 +132,7 @@ fn scan_desktop_dir(dir: &Path, map: &mut HashMap<String, String>) {
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let mut icon = None;
+        let mut name = None;
         let mut wm_class = None;
         let mut in_entry = false;
         for line in text.lines() {
@@ -130,17 +146,20 @@ fn scan_desktop_dir(dir: &Path, map: &mut HashMap<String, String>) {
             }
             if let Some(v) = line.strip_prefix("Icon=") {
                 icon = Some(v.trim().to_string());
+            } else if let Some(v) = line.strip_prefix("Name=") {
+                name = Some(v.trim().to_string()).filter(|n| !n.is_empty());
             } else if let Some(v) = line.strip_prefix("StartupWMClass=") {
                 wm_class = Some(v.trim().to_lowercase());
             }
         }
         let Some(icon) = icon.filter(|i| !i.is_empty()) else { continue };
+        let entry = DesktopEntry { icon, name };
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
             // Earlier data dirs take precedence (user overrides system).
-            map.entry(stem.to_lowercase()).or_insert_with(|| icon.clone());
+            map.entry(stem.to_lowercase()).or_insert_with(|| entry.clone());
         }
         if let Some(wm) = wm_class {
-            map.entry(wm).or_insert(icon);
+            map.entry(wm).or_insert(entry);
         }
     }
 }

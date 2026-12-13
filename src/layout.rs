@@ -77,8 +77,8 @@ pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32], first_row:
     let max_h = (out_h * cfg.max_height_fraction).max(150.0);
     let full_inner = max_w - 2.0 * PANEL_PAD;
     let rows_h = |n: usize, cell_h: f32| n as f32 * cell_h + n.saturating_sub(1) as f32 * GAP;
-    // Two caption lines under the grid take their height from the grid's share.
-    let caption_h = if cfg.caption { (2.0 * caption_line_height(cfg) + 2.0 * GAP).round() } else { 0.0 };
+    // The caption lines under the grid take their height from the grid's share.
+    let caption_h = if cfg.caption { (CAPTION_LINES * caption_line_height(cfg) + 2.0 * GAP).round() } else { 0.0 };
     let max_h = (max_h - caption_h).max(cfg.min_thumbnail_height + 2.0 * PANEL_PAD);
 
     let mut th = cfg.thumbnail_height;
@@ -167,6 +167,10 @@ pub fn compute(cfg: &Config, out_w: f32, out_h: f32, aspects: &[f32], first_row:
     });
     Layout { panel, cells, rows, first_row, page_rows, scrollbar, pitch, caption }
 }
+
+/// Lines reserved for the caption (App, Path, Name), also when a window needs only two, so
+/// the grid does not jump while the selection moves.
+pub const CAPTION_LINES: f32 = 3.0;
 
 /// Least inner width of the panel while the caption is shown.
 pub const CAPTION_MIN_W: f32 = 560.0;
@@ -414,7 +418,7 @@ mod scroll_tests {
             assert!(l.panel.w >= CAPTION_MIN_W, "n={n}: room for a path");
             let grid_end = (0..n).filter(|&i| l.in_view(i)).map(|i| l.cells[i].rect.y + l.cells[i].rect.h).fold(0.0, f32::max);
             assert!(c.y >= grid_end && c.y + c.h <= l.panel.h + 0.5, "n={n}");
-            assert!(c.h >= 2.0 * caption_line_height(&cfg) - 0.5);
+            assert!(c.h >= CAPTION_LINES * caption_line_height(&cfg) - 0.5);
         }
         assert!(compute(&Config::default(), 1920.0, 1080.0, &[1.78; 2], 0).caption.is_none());
     }

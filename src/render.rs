@@ -19,6 +19,34 @@ pub struct Item<'a> {
     pub has_preview: bool,
     /// Full path of the image or video the title names, when pivot found it.
     pub file: Option<&'a std::path::Path>,
+    /// Text selected with the mouse in the caption: (row, byte) of its start and end.
+    pub sel: Option<(CaptionPos, CaptionPos)>,
+}
+
+/// A place in the caption text: row and byte offset into that row's value.
+pub type CaptionPos = (usize, usize);
+
+/// Where a caption value was drawn, in panel pixels, for mouse selection.
+pub struct CaptionRow {
+    y0: f32,
+    y1: f32,
+    /// x where the value text starts.
+    x: f32,
+    /// The full value (also when drawn shortened with "…").
+    pub text: String,
+    /// Byte offsets with their x from `x`, left to right, first 0, last the text's length.
+    stops: Vec<(usize, f32)>,
+}
+
+impl CaptionRow {
+    fn x_of(&self, byte: usize) -> f32 {
+        self.stops.iter().find(|(b, _)| *b >= byte).or(self.stops.last()).map_or(0.0, |s| s.1)
+    }
+
+    fn byte_at(&self, x: f32) -> usize {
+        let x = x - self.x;
+        self.stops.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(0, |s| s.0)
+    }
 }
 
 pub struct Renderer {
@@ -27,6 +55,8 @@ pub struct Renderer {
     text_cache: HashMap<(String, u32, u32, u32), Option<Pixmap>>,
     shadow_cache: HashMap<[u32; 5], Pixmap>,
     pub icons: IconCache,
+    /// The caption as last drawn (empty without a caption).
+    pub caption_rows: Vec<CaptionRow>,
 }
 
 impl Renderer {
@@ -37,6 +67,7 @@ impl Renderer {
             text_cache: HashMap::new(),
             shadow_cache: HashMap::new(),
             icons: IconCache::new(icon_theme),
+            caption_rows: Vec::new(),
         }
     }
 
@@ -155,6 +186,7 @@ impl Renderer {
             fill_rrect(&mut pm, track, track.w / 2.0, pal.text.with_alpha(0.12), t);
             fill_rrect(&mut pm, thumb, thumb.w / 2.0, pal.text.with_alpha(0.55), t);
         }
+        self.caption_rows.clear();
         if let (Some(c), Some(item)) = (layout.caption, items.get(selected)) {
             self.draw_caption(&mut pm, cfg, pal, c, item, scale);
         }
@@ -171,8 +203,10 @@ impl Renderer {
 
     /// The caption under the grid: labels right-aligned in one column so their colons line up,
     /// values left-aligned in the next; the block as a whole is centred under the grid.
+    /// Two-line captions (App, Title) sit in the middle of the three reserved lines.
     fn draw_caption(&mut self, pm: &mut Pixmap, cfg: &Config, pal: &Palette, c: Rect, item: &Item, scale: f32) {
-        let rows = crate::caption::rows(item.title, item.app_id, item.file);
+        let app_name = self.icons.app_name(item.app_id);
+        let rows = crate::caption::rows(item.title, item.app_id, app_name.as_deref(), item.file);
         let font_px = cfg.font_size * scale;
         let line_h = crate::layout::caption_line_height(cfg) * scale;
         let labels: Vec<Option<Pixmap>> =
@@ -184,16 +218,93 @@ impl Renderer {
         let value_w = values.iter().flatten().map(|p| p.width()).max().unwrap_or(0) as f32;
         let block_w = (label_w + gap + value_w).min(c.w * scale);
         let x0 = (c.x * scale + (c.w * scale - block_w) / 2.0).round();
-        let y0 = c.y * scale;
+        let y0 = c.y * scale + (crate::layout::CAPTION_LINES - rows.len() as f32).max(0.0) * line_h / 2.0;
+        let vx = x0 + label_w + gap;
+        self.caption_rows = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (_, v))| {
+                let y = y0 + i as f32 * line_h;
+                CaptionRow { y0: y, y1: y + line_h, x: vx, text: v.clone(), stops: self.stops(v, font_px, max_w) }
+            })
+            .collect();
+        if let Some((a, b)) = item.sel {
+            for (i, row) in self.caption_rows.iter().enumerate().filter(|(i, _)| (a.0..=b.0).contains(i)) {
+                let from = if i == a.0 { row.x_of(a.1) } else { 0.0 };
+                let to = if i == b.0 { row.x_of(b.1) } else { row.x_of(row.text.len()) };
+                if to > from {
+                    let r = Rect { x: row.x + from, y: row.y0, w: to - from, h: row.y1 - row.y0 };
+                    fill_rrect(pm, r, 2.0 * scale, pal.accent.with_alpha(0.45), Transform::identity());
+                }
+            }
+        }
         for (i, (label, value)) in labels.into_iter().zip(values).enumerate() {
             let y = y0 + i as f32 * line_h;
             if let Some(l) = label {
                 blit_text(pm, &l, x0 + label_w - l.width() as f32, y, cfg, scale);
             }
             if let Some(v) = value {
-                blit_text(pm, &v, x0 + label_w + gap, y, cfg, scale);
+                blit_text(pm, &v, vx, y, cfg, scale);
             }
         }
+    }
+
+    /// Caption position under panel pixel (x, y). `clamp` (while dragging) takes the nearest
+    /// row; without it a point outside the rows gives None.
+    pub fn caption_pos(&self, x: f32, y: f32, clamp: bool) -> Option<CaptionPos> {
+        let rows = &self.caption_rows;
+        let i = match rows.iter().position(|r| (r.y0..r.y1).contains(&y)) {
+            Some(i) => i,
+            None if clamp && !rows.is_empty() => {
+                if y < rows[0].y0 {
+                    return Some((0, 0));
+                }
+                return Some((rows.len() - 1, rows[rows.len() - 1].text.len()));
+            }
+            None => return None,
+        };
+        Some((i, rows[i].byte_at(x)))
+    }
+
+    /// The text between two caption positions, rows joined by newlines.
+    pub fn caption_text(&self, a: CaptionPos, b: CaptionPos) -> String {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let mut out = Vec::new();
+        for (i, row) in self.caption_rows.iter().enumerate().filter(|(i, _)| (a.0..=b.0).contains(i)) {
+            let from = if i == a.0 { a.1.min(row.text.len()) } else { 0 };
+            let to = if i == b.0 { b.1.min(row.text.len()) } else { row.text.len() };
+            out.push(row.text.get(from..to.max(from)).unwrap_or("").to_string());
+        }
+        out.join("\n")
+    }
+
+    /// Byte offsets of `text` with their x, as `text` draws it; a text drawn shortened ends with
+    /// one stop for its whole length, so selecting to the visible end takes all of it.
+    fn stops(&mut self, text: &str, size_px: f32, max_w: f32) -> Vec<(usize, f32)> {
+        let fs = &mut self.fonts;
+        let mut buf = Buffer::new(fs, Metrics::new(size_px, (size_px * 1.3).ceil()));
+        buf.set_wrap(fs, Wrap::None);
+        buf.set_size(fs, None, None);
+        buf.set_text(fs, text, &Attrs::new().family(Family::SansSerif), Shaping::Advanced);
+        buf.shape_until_scroll(fs, false);
+        let mut stops = vec![(0usize, 0.0f32)];
+        let mut cut = false;
+        if let Some(run) = buf.layout_runs().next() {
+            for g in run.glyphs.iter() {
+                if g.x + g.w > max_w - size_px * 0.9 && run.line_w > max_w {
+                    cut = true;
+                    break;
+                }
+                stops.push((g.end, g.x + g.w));
+            }
+            if cut {
+                let last_x = stops.last().map_or(0.0, |s| s.1) + size_px * 0.9;
+                stops.push((text.len(), last_x));
+            }
+        }
+        stops.sort_by(|a, b| a.1.total_cmp(&b.1));
+        stops.dedup_by_key(|s| s.0);
+        stops
     }
 
     /// Soft black rounded-rect shadow of a `w`×`h` rect, padded by `spread` px (cached per size).
@@ -480,4 +591,31 @@ fn stroke_rrect(pm: &mut Pixmap, r: Rect, rad: f32, c: Rgba, width: f32, t: Tran
 fn stroke_path(pm: &mut Pixmap, p: &Path, c: Rgba, width: f32, t: Transform) {
     let stroke = Stroke { width, line_cap: LineCap::Round, ..Default::default() };
     pm.stroke_path(p, &paint(c), &stroke, t, None);
+}
+
+#[cfg(test)]
+mod caption_tests {
+    use super::*;
+
+    #[test]
+    fn select_caption_text_with_the_mouse() {
+        let cfg = Config { caption: true, ..Config::default() };
+        let pal = Palette::resolve(&cfg);
+        let mut r = Renderer::new(None);
+        let f = std::path::Path::new("/home/demo/Videos/clip.mp4");
+        let item = Item { title: "clip.mp4 - mpv", app_id: "mpv", has_preview: false, file: Some(f), sel: None };
+        let l = crate::layout::compute(&cfg, 1920.0, 1080.0, &[1.6], 0);
+        r.render(&cfg, &pal, &l, &[item], 0, false, 1.0).expect("panel");
+        assert_eq!(r.caption_rows.len(), 3);
+        let path = &r.caption_rows[1];
+        let (y, x_end) = ((path.y0 + path.y1) / 2.0, path.x + path.x_of(path.text.len()));
+        // From the start of "Path" to its end, then on into "Name" by dragging below the rows.
+        let a = r.caption_pos(path.x - 30.0, y, false).expect("on the Path row");
+        assert_eq!(a, (1, 0));
+        assert_eq!(r.caption_pos(x_end + 50.0, y, false), Some((1, path.text.len())));
+        assert_eq!(r.caption_text(a, (1, path.text.len())), "/home/demo/Videos");
+        let below = r.caption_pos(0.0, 10_000.0, true).expect("clamped");
+        assert_eq!(r.caption_text(below, a), "/home/demo/Videos\nclip.mp4");
+        assert_eq!(r.caption_pos(0.0, 10_000.0, false), None);
+    }
 }
